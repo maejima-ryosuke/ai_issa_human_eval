@@ -10,6 +10,7 @@ import csv
 import html
 import io
 import json
+import re
 import secrets
 from datetime import datetime, timezone
 from typing import Any
@@ -295,7 +296,91 @@ def inject_css() -> None:
 
 @st.cache_resource
 def get_sb():
-    return create_client(st.secrets["SUPABASE_URL"], st.secrets["SUPABASE_SERVICE_ROLE_KEY"])
+    url = str(st.secrets.get("SUPABASE_URL") or "").strip()
+    key = str(st.secrets.get("SUPABASE_SERVICE_ROLE_KEY") or "").strip()
+    if not url or not key:
+        raise RuntimeError("Secrets に SUPABASE_URL または SUPABASE_SERVICE_ROLE_KEY が設定されていません。")
+    return create_client(url, key)
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def fetch_candidates_map(selection_set_id: str, order_ids: tuple[str, ...]) -> dict[str, str]:
+    if not order_ids:
+        return {}
+    cand_res = get_sb().table("candidates").select("id, haiku_text").in_("id", list(order_ids)).execute()
+    return {c["id"]: str(c.get("haiku_text") or "") for c in (cand_res.data or [])}
+
+
+@st.cache_data(ttl=15, show_spinner=False)
+def fetch_admin_experiments() -> list[dict[str, Any]]:
+    return get_sb().table("experiments").select("*").order("created_at", desc=True).execute().data or []
+
+
+@st.cache_data(ttl=30, show_spinner=False)
+def fetch_admin_experiment_details(experiment_id: str) -> dict[str, list[dict[str, Any]]]:
+    sb = get_sb()
+    return {
+        "selection_sets": (
+            sb.table("selection_sets")
+            .select("*")
+            .eq("experiment_id", experiment_id)
+            .order("round_no")
+            .execute()
+            .data
+            or []
+        ),
+        "votes": sb.table("votes").select("*").eq("experiment_id", experiment_id).execute().data or [],
+        "candidates": sb.table("candidates").select("*").eq("experiment_id", experiment_id).execute().data or [],
+        "logs": (
+            sb.table("execution_logs")
+            .select("job_type, status, input_tokens, output_tokens, duration_ms, error_message, created_at")
+            .eq("experiment_id", experiment_id)
+            .order("created_at", desc=True)
+            .limit(5)
+            .execute()
+            .data
+            or []
+        ),
+        "policies": sb.table("policy_versions").select("*").eq("experiment_id", experiment_id).execute().data or [],
+    }
+
+
+def clear_admin_cache() -> None:
+    fetch_admin_experiments.clear()
+    fetch_admin_experiment_details.clear()
+
+
+def _safe_filename_part(value: Any) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", str(value or "")).strip("_")
+    return cleaned or "unknown"
+
+
+def _toggle_tokusen(cid: str) -> None:
+    tokusen_id = st.session_state.setdefault("tokusen_id", None)
+    namisen_ids = st.session_state.setdefault("namisen_ids", [])
+    if tokusen_id == cid:
+        st.session_state.tokusen_id = None
+    else:
+        st.session_state.tokusen_id = cid
+        if cid in namisen_ids:
+            namisen_ids.remove(cid)
+
+
+def _toggle_namisen(cid: str) -> None:
+    tokusen_id = st.session_state.setdefault("tokusen_id", None)
+    namisen_ids = st.session_state.setdefault("namisen_ids", [])
+    if cid in namisen_ids:
+        namisen_ids.remove(cid)
+    elif len(namisen_ids) < 4:
+        if tokusen_id == cid:
+            st.session_state.tokusen_id = None
+        namisen_ids.append(cid)
+    else:
+        st.session_state.namisen_limit_toast = True
+
+
+def _set_confirm_mode(enabled: bool) -> None:
+    st.session_state.confirm_mode = enabled
 
 
 def now_iso() -> str:
@@ -303,9 +388,11 @@ def now_iso() -> str:
 
 
 def trigger_github_worker(experiment_id: str, job_type: str) -> None:
-    repo = st.secrets["GITHUB_REPO"].strip().strip("/")
-    token = st.secrets["GITHUB_WORKFLOW_TOKEN"]
-    branch = st.secrets.get("GITHUB_BRANCH", "main")
+    repo = str(st.secrets.get("GITHUB_REPO") or "").strip().strip("/")
+    token = str(st.secrets.get("GITHUB_WORKFLOW_TOKEN") or "").strip()
+    branch = str(st.secrets.get("GITHUB_BRANCH") or "main").strip() or "main"
+    if not repo or not token:
+        raise RuntimeError("Secrets に GITHUB_REPO または GITHUB_WORKFLOW_TOKEN が設定されていません。")
     url = f"https://api.github.com/repos/{repo}/actions/workflows/async_worker.yml/dispatches"
     res = requests.post(
         url,
@@ -322,17 +409,23 @@ def trigger_github_worker(experiment_id: str, job_type: str) -> None:
 
 def record_dispatch_failure(sb: Any, exp: dict[str, Any], job_type: str, exc: Exception) -> None:
     ts = now_iso()
-    sb.table("experiments").update({"status": "error", "updated_at": ts}).eq("id", exp["id"]).execute()
-    sb.table("execution_logs").insert(
-        {
-            "experiment_id": exp["id"],
-            "job_type": job_type,
-            "status": "failed",
-            "model_id": f"{exp.get('provider', 'OpenAI')}:{exp.get('model_id', '')}",
-            "error_message": f"GitHub Actions dispatch failed: {exc}"[:1000],
-            "finished_at": ts,
-        }
-    ).execute()
+    try:
+        sb.table("experiments").update({"status": "error", "updated_at": ts}).eq("id", exp["id"]).execute()
+    except Exception:
+        pass
+    try:
+        sb.table("execution_logs").insert(
+            {
+                "experiment_id": exp["id"],
+                "job_type": job_type,
+                "status": "failed",
+                "model_id": f"{exp.get('provider', 'OpenAI')}:{exp.get('model_id', '')}",
+                "error_message": f"GitHub Actions dispatch failed: {exc}"[:1000],
+                "finished_at": ts,
+            }
+        ).execute()
+    except Exception:
+        pass
 
 
 def resolve_retry_job_type(
@@ -370,6 +463,7 @@ def compute_final_summary(
             .order("round_no")
             .execute()
             .data
+            or []
         )
     else:
         final_sets = sorted(
@@ -380,7 +474,7 @@ def compute_final_summary(
         return [], None
 
     if candidates is None:
-        candidates = sb.table("candidates").select("*").eq("experiment_id", exp["id"]).execute().data
+        candidates = sb.table("candidates").select("*").eq("experiment_id", exp["id"]).execute().data or []
     cand_by_id = {c["id"]: c for c in candidates}
 
     if votes is None:
@@ -392,6 +486,7 @@ def compute_final_summary(
             .eq("status", "finalized")
             .execute()
             .data
+            or []
         )
     else:
         finalized_votes = [v for v in votes if v.get("status") == "finalized"]
@@ -407,7 +502,7 @@ def compute_final_summary(
         if not v:
             continue
         completed_final_sets += 1
-        for cid in ss["display_order"]:
+        for cid in ss.get("display_order") or []:
             cand = cand_by_id.get(cid)
             if cand and cand["condition"] in stats:
                 stats[cand["condition"]]["候補句数"] += 1
@@ -469,281 +564,151 @@ def render_participant_header(title: str, completed_sets: int, total_sets: int) 
     )
 
 
-def render_participant(token: str) -> None:
-    token = token.strip()
-    if not token:
-        st.error("この参加リンクは無効か、期限切れです。研究担当者にお問い合わせください。")
-        return
-    sb = get_sb()
-    exp_res = sb.table("experiments").select("*").eq("participant_token", token).execute()
-    if not exp_res.data or not exp_res.data[0]["token_active"]:
-        st.error("この参加リンクは無効か、期限切れです。研究担当者にお問い合わせください。")
-        return
+@st.fragment
+def render_voting_fragment(
+    exp: dict[str, Any],
+    ss: dict[str, Any],
+    order_ids: list[str],
+    cand_map: dict[str, str],
+) -> None:
+    st.session_state.setdefault("tokusen_id", None)
+    st.session_state.setdefault("namisen_ids", [])
 
-    exp = exp_res.data[0]
-    total_sets = len(exp["review_kigo"]) + 2
-    finalized_votes = (
-        sb.table("votes")
-        .select("id")
-        .eq("experiment_id", exp["id"])
-        .eq("status", "finalized")
-        .execute()
-        .data
-    )
-    completed_sets = len(finalized_votes)
+    if st.session_state.pop("namisen_limit_toast", False):
+        st.toast("並選は4句までです。他の並選を解除してから選んでください。")
 
-    # 1. 参加案内・同意確認
-    if not exp.get("consent_accepted_at"):
-        render_participant_header("参加のご案内", completed_sets, total_sets)
-        st.markdown(
-            f"""
-            <div class="issa-card">
-              <h3 style="margin-top:0;font-size:1.05rem;">研究の目的とお願いすること</h3>
-              <p style="font-size:0.9rem;line-height:1.75;color:#3a4048;">
-                本実験では、あなたの選句をもとにAIの作句方針を見直すことで、新しい兼題でもあなたが採りたいと感じる句が増えるかを検証します。
-              </p>
-              <div class="issa-grid-3">
-                <div class="issa-mini-card">
-                  <p class="issa-mini-label">選句ルール</p>
-                  <p class="issa-mini-val">40句から 特選1句・並選4句</p>
-                  <p class="issa-mini-sub">ご自身の基準でお選びください</p>
-                </div>
-                <div class="issa-mini-card">
-                  <p class="issa-mini-label">予定回数</p>
-                  <p class="issa-mini-val">計{total_sets}組（通常{len(exp['review_kigo'])}組＋最終2組）</p>
-                  <p class="issa-mini-sub">途中保存・別日の再開が可能です</p>
-                </div>
-                <div class="issa-mini-card">
-                  <p class="issa-mini-label">データの扱い</p>
-                  <p class="issa-mini-val">匿名ID（{html.escape(exp['anon_participant_id'])}）で記録</p>
-                  <p class="issa-mini-sub">氏名や連絡先は実験ログと分離します</p>
-                </div>
-              </div>
-              <div class="issa-note-box">
-                <strong>ご注意</strong><br>
-                ・選句画面には作者や生成条件は表示されません。提出前であれば何度でも選び直せます。<br>
-                ・ご不明点や中断のご連絡は、このリンクをご案内した研究担当者までお知らせください。
-              </div>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
-        agreed = st.checkbox("上記の内容（目的・選句方法・匿名での記録）を確認し、選句を開始します。")
-        if st.button("選句画面へ進む", type="primary", disabled=not agreed, use_container_width=True):
-            ts = now_iso()
-            sb.table("experiments").update({"consent_accepted_at": ts, "updated_at": ts}).eq("id", exp["id"]).execute()
-            st.rerun()
-        return
-
-    # 2. 非同期ステータス表示
-    if exp["status"] in ("generating", "updating"):
-        render_participant_header("次の回を準備中", completed_sets, total_sets)
-        st.markdown(
-            """
-            <div class="issa-card" style="text-align:center;padding:32px 24px;">
-              <span class="issa-progress-pill" style="background:#fef3c7;color:#92400e;border-color:#fde68a;">
-                送信済み・次の回を準備中
-              </span>
-              <h2 style="font-size:1.2rem;margin:16px 0 8px 0;">ご選句を受け付けました</h2>
-              <p style="font-size:0.9rem;color:#5f666f;line-height:1.75;max-width:460px;margin:0 auto;">
-                現在、裏側で次の候補句を準備しています（通常1〜3分程度）。このまま少し待ってから下のボタンを押すか、後日同じリンクから再開してください。
-              </p>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
-        if st.button("最新状態を確認する", type="primary", use_container_width=True):
-            st.rerun()
-        return
-
-    if exp["status"] == "completed":
-        render_participant_header("選句完了", completed_sets, total_sets)
-        st.markdown(
-            f"""
-            <div class="issa-card" style="text-align:center;padding:36px 24px;">
-              <span class="issa-progress-pill" style="background:#ecfdf5;color:#065f46;border-color:#a7f3d0;">
-                全{total_sets}組の選句が完了しました
-              </span>
-              <h2 style="font-size:1.25rem;margin:16px 0 8px 0;">ご協力ありがとうございました</h2>
-              <p style="font-size:0.9rem;color:#5f666f;line-height:1.75;">
-                すべての選句を記録しました。このページを閉じていただいて問題ありません。
-              </p>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
-        return
-
-    if exp["status"] != "waiting_vote":
-        render_participant_header("確認中", completed_sets, total_sets)
-        st.warning("ただいま準備処理の確認中です。恐れ入りますが研究担当者からのご連絡をお待ちください。")
-        return
-
-    # 3. 現在の選句組を取得
-    ss_rows = (
-        sb.table("selection_sets")
-        .select("*")
-        .eq("experiment_id", exp["id"])
-        .eq("round_no", exp["current_round"])
-        .execute()
-        .data
-    )
-    if not ss_rows:
-        render_participant_header("準備中", completed_sets, total_sets)
-        st.warning("選句データの読み込みに失敗しました。少し待ってから再度お試しください。")
-        if st.button("最新状態を確認する", type="primary", use_container_width=True):
-            st.rerun()
-        return
-    ss = ss_rows[0]
-    order_ids: list[str] = ss["display_order"]
-    cand_res = sb.table("candidates").select("id, haiku_text").in_("id", order_ids).execute()
-    cand_map = {c["id"]: c["haiku_text"] for c in cand_res.data}
-
-    vote_res = sb.table("votes").select("*").eq("selection_set_id", ss["id"]).execute()
-    draft = vote_res.data[0] if vote_res.data else None
-
-    if draft and draft.get("status") == "finalized":
-        render_participant_header("確認中", completed_sets, total_sets)
-        st.info("この回の選句はすでに確定済みです。下のボタンから最新状態を確認するか、研究担当者へお問い合わせください。")
-        if st.button("最新状態を確認する", type="primary", use_container_width=True):
-            st.rerun()
-        return
-
-    if st.session_state.get("loaded_set_id") != ss["id"]:
-        st.session_state.loaded_set_id = ss["id"]
-        st.session_state.tokusen_id = draft["tokusen_candidate_id"] if draft else None
-        st.session_state.namisen_ids = list(draft.get("namisen_candidate_ids") or []) if draft else []
-        st.session_state.confirm_mode = False
-
-    round_label = (
-        f"見直し第{ss['round_no']}回（全{len(exp['review_kigo'])}回）"
-        if ss["purpose"] == "review"
-        else f"最終評価（組{ss['round_no'] - len(exp['review_kigo'])}／全2組）"
-    )
-    render_participant_header(round_label, completed_sets, total_sets)
+    kigo_escaped = html.escape(str(ss.get("kigo") or ""))
+    order_id_set = set(order_ids)
 
     # 4. 提出確認画面
     if st.session_state.get("confirm_mode"):
         tokusen_id = st.session_state.get("tokusen_id")
         namisen_ids = st.session_state.get("namisen_ids") or []
-        order_id_set = set(order_ids)
         chosen = {tokusen_id, *namisen_ids} if tokusen_id else set()
         if not tokusen_id or len(namisen_ids) != 4 or len(chosen) != 5 or not chosen.issubset(order_id_set):
             st.session_state.confirm_mode = False
-            st.rerun()
-            return
-
-        st.markdown(
-            f"""
-            <div class="issa-card">
-              <h3 style="margin:0 0 6px 0;font-size:1.05rem;">提出内容の確認（兼題：{html.escape(ss['kigo'])}）</h3>
-              <p style="margin:0;font-size:0.86rem;color:#5f666f;">
-                以下の内容で確定します。確定後はこの回の選句内容を変更できません。
-              </p>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
-
-        t_idx = order_ids.index(tokusen_id) + 1
-        t_text = html.escape(cand_map.get(tokusen_id, ""))
-        st.markdown(
-            f"""
-            <div class="haiku-card is-tokusen">
-              <span class="haiku-num">{t_idx:02d}</span>
-              <span class="haiku-badge badge-tokusen">特選</span>
-              <span class="haiku-body">{t_text}</span>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
-        for nid in namisen_ids:
-            n_idx = order_ids.index(nid) + 1
-            n_text = html.escape(cand_map.get(nid, ""))
+        else:
             st.markdown(
                 f"""
-                <div class="haiku-card is-namisen">
-                  <span class="haiku-num">{n_idx:02d}</span>
-                  <span class="haiku-badge badge-namisen">並選</span>
-                  <span class="haiku-body">{n_text}</span>
+                <div class="issa-card">
+                  <h3 style="margin:0 0 6px 0;font-size:1.05rem;">提出内容の確認（兼題：{kigo_escaped}）</h3>
+                  <p style="margin:0;font-size:0.86rem;color:#5f666f;">
+                    以下の内容で確定します。確定後はこの回の選句内容を変更できません。
+                  </p>
                 </div>
                 """,
                 unsafe_allow_html=True,
             )
 
-        st.write("")
-        col_back, col_submit = st.columns(2)
-        with col_back:
-            if st.button("選句画面に戻る", use_container_width=True):
-                st.session_state.confirm_mode = False
-                st.rerun()
-        with col_submit:
-            if st.button("この内容で確定する", type="primary", use_container_width=True):
-                if not tokusen_id or len(namisen_ids) != 4 or len(chosen) != 5 or not chosen.issubset(order_id_set):
-                    st.error("選択内容の検証に失敗しました。")
-                    return
-                already = (
-                    sb.table("votes")
-                    .select("status")
-                    .eq("selection_set_id", ss["id"])
-                    .execute()
-                    .data
+            t_idx = order_ids.index(tokusen_id) + 1
+            t_text = html.escape(cand_map.get(tokusen_id, ""))
+            st.markdown(
+                f"""
+                <div class="haiku-card is-tokusen">
+                  <span class="haiku-num">{t_idx:02d}</span>
+                  <span class="haiku-badge badge-tokusen">特選</span>
+                  <span class="haiku-body">{t_text}</span>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+            for nid in namisen_ids:
+                n_idx = order_ids.index(nid) + 1
+                n_text = html.escape(cand_map.get(nid, ""))
+                st.markdown(
+                    f"""
+                    <div class="haiku-card is-namisen">
+                      <span class="haiku-num">{n_idx:02d}</span>
+                      <span class="haiku-badge badge-namisen">並選</span>
+                      <span class="haiku-body">{n_text}</span>
+                    </div>
+                    """,
+                    unsafe_allow_html=True,
                 )
-                if already and already[0]["status"] == "finalized":
-                    st.session_state.confirm_mode = False
-                    st.rerun()
-                    return
 
-                sb.table("votes").upsert(
-                    {
-                        "selection_set_id": ss["id"],
-                        "experiment_id": exp["id"],
-                        "anon_participant_id": exp["anon_participant_id"],
-                        "status": "finalized",
-                        "tokusen_candidate_id": tokusen_id,
-                        "namisen_candidate_ids": namisen_ids,
-                        "finalized_at": now_iso(),
-                    },
-                    on_conflict="selection_set_id",
-                ).execute()
-
-                if ss["purpose"] == "review":
-                    sb.table("experiments").update({"status": "updating", "updated_at": now_iso()}).eq(
-                        "id", exp["id"]
-                    ).execute()
+            st.write("")
+            col_back, col_submit = st.columns(2)
+            with col_back:
+                st.button(
+                    "選句画面に戻る",
+                    on_click=_set_confirm_mode,
+                    args=(False,),
+                    use_container_width=True,
+                )
+            with col_submit:
+                if st.button("この内容で確定する", type="primary", use_container_width=True):
+                    if not tokusen_id or len(namisen_ids) != 4 or len(chosen) != 5 or not chosen.issubset(order_id_set):
+                        st.error("選択内容の検証に失敗しました。")
+                        return
                     try:
-                        trigger_github_worker(exp["id"], "update_and_next")
-                    except Exception as exc:
-                        record_dispatch_failure(sb, exp, "update_and_next", exc)
-                else:
-                    next_ss = (
-                        sb.table("selection_sets")
-                        .select("round_no")
-                        .eq("experiment_id", exp["id"])
-                        .eq("round_no", ss["round_no"] + 1)
-                        .execute()
-                    )
-                    if next_ss.data:
-                        sb.table("experiments").update(
-                            {"current_round": ss["round_no"] + 1, "updated_at": now_iso()}
-                        ).eq("id", exp["id"]).execute()
-                    else:
-                        sb.table("experiments").update({"status": "completed", "updated_at": now_iso()}).eq(
-                            "id", exp["id"]
+                        sb = get_sb()
+                        already = (
+                            sb.table("votes")
+                            .select("status")
+                            .eq("selection_set_id", ss["id"])
+                            .execute()
+                            .data
+                            or []
+                        )
+                        if already and already[0].get("status") == "finalized":
+                            st.session_state.confirm_mode = False
+                            st.rerun(scope="app")
+                            return
+
+                        sb.table("votes").upsert(
+                            {
+                                "selection_set_id": ss["id"],
+                                "experiment_id": exp["id"],
+                                "anon_participant_id": exp["anon_participant_id"],
+                                "status": "finalized",
+                                "tokusen_candidate_id": tokusen_id,
+                                "namisen_candidate_ids": namisen_ids,
+                                "finalized_at": now_iso(),
+                            },
+                            on_conflict="selection_set_id",
                         ).execute()
 
-                st.session_state.confirm_mode = False
-                st.rerun()
-        return
+                        if ss["purpose"] == "review":
+                            sb.table("experiments").update({"status": "updating", "updated_at": now_iso()}).eq(
+                                "id", exp["id"]
+                            ).execute()
+                            try:
+                                trigger_github_worker(exp["id"], "update_and_next")
+                            except Exception as exc:
+                                record_dispatch_failure(sb, exp, "update_and_next", exc)
+                        else:
+                            next_ss = (
+                                sb.table("selection_sets")
+                                .select("round_no")
+                                .eq("experiment_id", exp["id"])
+                                .eq("round_no", ss["round_no"] + 1)
+                                .execute()
+                            )
+                            if next_ss.data:
+                                sb.table("experiments").update(
+                                    {"current_round": ss["round_no"] + 1, "updated_at": now_iso()}
+                                ).eq("id", exp["id"]).execute()
+                            else:
+                                sb.table("experiments").update({"status": "completed", "updated_at": now_iso()}).eq(
+                                    "id", exp["id"]
+                                ).execute()
+                    except Exception:
+                        st.error("送信中に通信エラーが発生しました。少し待ってからもう一度「この内容で確定する」を押してください。")
+                        return
+
+                    clear_admin_cache()
+                    st.session_state.confirm_mode = False
+                    st.rerun(scope="app")
+            return
 
     # 5. 選句画面（40句）
-    saved_note = "下書き保存済" if draft and draft.get("draft_saved_at") else "提出前なら下書き保存・変更が可能です"
+    saved_note = "下書き保存済" if st.session_state.get("draft_saved") else "提出前なら下書き保存・変更が可能です"
     st.markdown(
         f"""
         <div class="issa-kigo-banner">
           <div>
             <span class="issa-kigo-tag">兼題</span>
-            <span class="issa-kigo-word">{html.escape(ss['kigo'])}</span>
+            <span class="issa-kigo-word">{kigo_escaped}</span>
           </div>
           <p style="margin:6px 0 0 0;font-size:0.84rem;color:#4b525a;">
             全{len(order_ids)}句から最も良い句を<strong>「特選」1句</strong>、次に良い句を<strong>「並選」4句</strong>お選びください。（{saved_note}）
@@ -753,7 +718,7 @@ def render_participant(token: str) -> None:
         unsafe_allow_html=True,
     )
 
-    show_selected_only = st.toggle("選択中の句だけを表示", value=False)
+    show_selected_only = st.toggle("選択中の句だけを表示", value=False, key=f"show_selected_{ss['id']}")
     shown_count = 0
 
     for idx, cid in enumerate(order_ids, start=1):
@@ -780,34 +745,21 @@ def render_participant(token: str) -> None:
         )
         b_sp, b_t, b_n = st.columns([5.6, 2.2, 2.2])
         with b_t:
-            if st.button(
+            st.button(
                 "特選を解除" if is_tokusen else "特選にする",
-                key=f"t_{cid}",
+                key=f"t_{ss['id']}_{idx}_{cid}",
+                on_click=_toggle_tokusen,
+                args=(cid,),
                 use_container_width=True,
-            ):
-                if is_tokusen:
-                    st.session_state.tokusen_id = None
-                else:
-                    st.session_state.tokusen_id = cid
-                    if cid in st.session_state.namisen_ids:
-                        st.session_state.namisen_ids.remove(cid)
-                st.rerun()
+            )
         with b_n:
-            if st.button(
+            st.button(
                 "並選を解除" if is_namisen else "並選にする",
-                key=f"n_{cid}",
+                key=f"n_{ss['id']}_{idx}_{cid}",
+                on_click=_toggle_namisen,
+                args=(cid,),
                 use_container_width=True,
-            ):
-                if is_namisen:
-                    st.session_state.namisen_ids.remove(cid)
-                    st.rerun()
-                elif len(st.session_state.namisen_ids) < 4:
-                    if st.session_state.tokusen_id == cid:
-                        st.session_state.tokusen_id = None
-                    st.session_state.namisen_ids.append(cid)
-                    st.rerun()
-                else:
-                    st.toast("並選は4句までです。他の並選を解除してから選んでください。")
+            )
 
     if show_selected_only and shown_count == 0:
         st.info("まだ選択中の句がありません。「選択中の句だけを表示」をオフにして句をお選びください。")
@@ -843,34 +795,240 @@ def render_participant(token: str) -> None:
     c1, c2 = st.columns(2)
     with c1:
         if st.button("下書きを保存", use_container_width=True):
-            existing_vote = (
-                sb.table("votes")
-                .select("status")
-                .eq("selection_set_id", ss["id"])
-                .execute()
-                .data
-            )
-            if existing_vote and existing_vote[0]["status"] == "finalized":
-                st.warning("この回はすでに確定済みです。最新状態を読み込みます。")
-                st.rerun()
-            else:
-                sb.table("votes").upsert(
-                    {
-                        "selection_set_id": ss["id"],
-                        "experiment_id": exp["id"],
-                        "anon_participant_id": exp["anon_participant_id"],
-                        "status": "draft",
-                        "tokusen_candidate_id": st.session_state.tokusen_id,
-                        "namisen_candidate_ids": st.session_state.namisen_ids,
-                        "draft_saved_at": now_iso(),
-                    },
-                    on_conflict="selection_set_id",
-                ).execute()
-                st.success("下書きを保存しました（同じリンクから再開できます）。")
+            try:
+                sb = get_sb()
+                existing_vote = (
+                    sb.table("votes")
+                    .select("status")
+                    .eq("selection_set_id", ss["id"])
+                    .execute()
+                    .data
+                    or []
+                )
+                if existing_vote and existing_vote[0].get("status") == "finalized":
+                    st.warning("この回はすでに確定済みです。最新状態を読み込みます。")
+                    st.rerun(scope="app")
+                else:
+                    sb.table("votes").upsert(
+                        {
+                            "selection_set_id": ss["id"],
+                            "experiment_id": exp["id"],
+                            "anon_participant_id": exp["anon_participant_id"],
+                            "status": "draft",
+                            "tokusen_candidate_id": st.session_state.tokusen_id,
+                            "namisen_candidate_ids": st.session_state.namisen_ids,
+                            "draft_saved_at": now_iso(),
+                        },
+                        on_conflict="selection_set_id",
+                    ).execute()
+                    st.session_state.draft_saved = True
+                    st.success("下書きを保存しました（同じリンクから再開できます）。")
+            except Exception:
+                st.error("下書きの保存中に通信エラーが発生しました。少し待ってから再度お試しください。")
     with c2:
-        if st.button("提出確認へ進む", type="primary", disabled=not ready, use_container_width=True):
-            st.session_state.confirm_mode = True
+        st.button(
+            "提出確認へ進む",
+            type="primary",
+            disabled=not ready,
+            on_click=_set_confirm_mode,
+            args=(True,),
+            use_container_width=True,
+        )
+
+
+def render_participant(token: str) -> None:
+    token = token.strip()
+    if not token:
+        st.error("この参加リンクは無効か、期限切れです。研究担当者にお問い合わせください。")
+        return
+    try:
+        sb = get_sb()
+        exp_res = sb.table("experiments").select("*").eq("participant_token", token).execute()
+    except Exception:
+        st.error("サーバーとの通信に失敗しました。少し待ってからページを再読み込みしてください。")
+        return
+    if not exp_res.data or not exp_res.data[0].get("token_active"):
+        st.error("この参加リンクは無効か、期限切れです。研究担当者にお問い合わせください。")
+        return
+
+    exp = exp_res.data[0]
+    review_kigo = exp.get("review_kigo") or []
+    total_sets = len(review_kigo) + 2
+    try:
+        all_votes = (
+            sb.table("votes")
+            .select("id, selection_set_id, status, tokusen_candidate_id, namisen_candidate_ids, draft_saved_at")
+            .eq("experiment_id", exp["id"])
+            .execute()
+            .data
+            or []
+        )
+    except Exception:
+        st.error("選句データの読み込みに失敗しました。少し待ってからページを再読み込みしてください。")
+        return
+    completed_sets = sum(1 for v in all_votes if v.get("status") == "finalized")
+
+    # 1. 参加案内・同意確認
+    if not exp.get("consent_accepted_at"):
+        render_participant_header("参加のご案内", completed_sets, total_sets)
+        anon_escaped = html.escape(str(exp.get("anon_participant_id") or ""))
+        st.markdown(
+            f"""
+            <div class="issa-card">
+              <h3 style="margin-top:0;font-size:1.05rem;">研究の目的とお願いすること</h3>
+              <p style="font-size:0.9rem;line-height:1.75;color:#3a4048;">
+                本実験では、あなたの選句をもとにAIの作句方針を見直すことで、新しい兼題でもあなたが採りたいと感じる句が増えるかを検証します。
+              </p>
+              <div class="issa-grid-3">
+                <div class="issa-mini-card">
+                  <p class="issa-mini-label">選句ルール</p>
+                  <p class="issa-mini-val">40句から 特選1句・並選4句</p>
+                  <p class="issa-mini-sub">ご自身の基準でお選びください</p>
+                </div>
+                <div class="issa-mini-card">
+                  <p class="issa-mini-label">予定回数</p>
+                  <p class="issa-mini-val">計{total_sets}組（通常{len(review_kigo)}組＋最終2組）</p>
+                  <p class="issa-mini-sub">途中保存・別日の再開が可能です</p>
+                </div>
+                <div class="issa-mini-card">
+                  <p class="issa-mini-label">データの扱い</p>
+                  <p class="issa-mini-val">匿名ID（{anon_escaped}）で記録</p>
+                  <p class="issa-mini-sub">氏名や連絡先は実験ログと分離します</p>
+                </div>
+              </div>
+              <div class="issa-note-box">
+                <strong>ご注意</strong><br>
+                ・選句画面には作者や生成条件は表示されません。提出前であれば何度でも選び直せます。<br>
+                ・ご不明点や中断のご連絡は、このリンクをご案内した研究担当者までお知らせください。
+              </div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+        agreed = st.checkbox("上記の内容（目的・選句方法・匿名での記録）を確認し、選句を開始します。")
+        if st.button("選句画面へ進む", type="primary", disabled=not agreed, use_container_width=True):
+            try:
+                ts = now_iso()
+                sb.table("experiments").update({"consent_accepted_at": ts, "updated_at": ts}).eq("id", exp["id"]).execute()
+            except Exception:
+                st.error("同意の記録中に通信エラーが発生しました。もう一度お試しください。")
+                return
+            clear_admin_cache()
             st.rerun()
+        return
+
+    # 2. 非同期ステータス表示
+    if exp.get("status") in ("generating", "updating"):
+        render_participant_header("次の回を準備中", completed_sets, total_sets)
+        st.markdown(
+            """
+            <div class="issa-card" style="text-align:center;padding:32px 24px;">
+              <span class="issa-progress-pill" style="background:#fef3c7;color:#92400e;border-color:#fde68a;">
+                送信済み・次の回を準備中
+              </span>
+              <h2 style="font-size:1.2rem;margin:16px 0 8px 0;">ご選句を受け付けました</h2>
+              <p style="font-size:0.9rem;color:#5f666f;line-height:1.75;max-width:460px;margin:0 auto;">
+                現在、裏側で次の候補句を準備しています（通常1〜3分程度）。このまま少し待ってから下のボタンを押すか、後日同じリンクから再開してください。
+              </p>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+        st.button("最新状態を確認する", type="primary", use_container_width=True)
+        return
+
+    if exp.get("status") == "completed":
+        render_participant_header("選句完了", completed_sets, total_sets)
+        st.markdown(
+            f"""
+            <div class="issa-card" style="text-align:center;padding:36px 24px;">
+              <span class="issa-progress-pill" style="background:#ecfdf5;color:#065f46;border-color:#a7f3d0;">
+                全{total_sets}組の選句が完了しました
+              </span>
+              <h2 style="font-size:1.25rem;margin:16px 0 8px 0;">ご協力ありがとうございました</h2>
+              <p style="font-size:0.9rem;color:#5f666f;line-height:1.75;">
+                すべての選句を記録しました。このページを閉じていただいて問題ありません。
+              </p>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+        return
+
+    if exp.get("status") != "waiting_vote":
+        render_participant_header("確認中", completed_sets, total_sets)
+        st.warning("ただいま準備処理の確認中です。恐れ入りますが研究担当者からのご連絡をお待ちください。")
+        return
+
+    # 3. 現在の選句組を取得
+    try:
+        ss_rows = (
+            sb.table("selection_sets")
+            .select("*")
+            .eq("experiment_id", exp["id"])
+            .eq("round_no", exp["current_round"])
+            .execute()
+            .data
+            or []
+        )
+    except Exception:
+        st.error("選句データの読み込みに失敗しました。少し待ってからページを再読み込みしてください。")
+        return
+    if not ss_rows:
+        render_participant_header("準備中", completed_sets, total_sets)
+        st.warning("選句データの読み込みに失敗しました。少し待ってから再度お試しください。")
+        st.button("最新状態を確認する", type="primary", use_container_width=True)
+        return
+    ss = ss_rows[0]
+    order_ids: list[str] = list(ss.get("display_order") or [])
+    if not order_ids:
+        render_participant_header("準備中", completed_sets, total_sets)
+        st.warning("候補句データがまだ準備されていません。少し待ってから再度お試しください。")
+        st.button("最新状態を確認する", type="primary", use_container_width=True)
+        return
+
+    try:
+        cand_map = fetch_candidates_map(ss["id"], tuple(order_ids))
+    except Exception:
+        st.error("候補句の読み込みに失敗しました。少し待ってからページを再読み込みしてください。")
+        return
+    if len(cand_map) < len(set(order_ids)):
+        fetch_candidates_map.clear()
+        render_participant_header("準備中", completed_sets, total_sets)
+        st.warning("一部の候補句データを取得できませんでした。下のボタンから再度お試しください。")
+        st.button("最新状態を確認する", type="primary", use_container_width=True)
+        return
+
+    draft = next((v for v in all_votes if v["selection_set_id"] == ss["id"]), None)
+
+    if draft and draft.get("status") == "finalized":
+        render_participant_header("確認中", completed_sets, total_sets)
+        st.info("この回の選句はすでに確定済みです。下のボタンから最新状態を確認するか、研究担当者へお問い合わせください。")
+        st.button("最新状態を確認する", type="primary", use_container_width=True)
+        return
+
+    if st.session_state.get("loaded_set_id") != ss["id"]:
+        order_id_set = set(order_ids)
+        raw_tokusen = draft.get("tokusen_candidate_id") if draft else None
+        tokusen_id = raw_tokusen if raw_tokusen in order_id_set else None
+        raw_namisen = (draft.get("namisen_candidate_ids") or []) if draft else []
+        namisen_ids: list[str] = []
+        for nid in raw_namisen:
+            if nid in order_id_set and nid != tokusen_id and nid not in namisen_ids and len(namisen_ids) < 4:
+                namisen_ids.append(nid)
+        st.session_state.loaded_set_id = ss["id"]
+        st.session_state.tokusen_id = tokusen_id
+        st.session_state.namisen_ids = namisen_ids
+        st.session_state.confirm_mode = False
+        st.session_state.draft_saved = bool(draft and draft.get("draft_saved_at"))
+
+    round_label = (
+        f"見直し第{ss['round_no']}回（全{len(review_kigo)}回）"
+        if ss.get("purpose") == "review"
+        else f"最終評価（組{ss['round_no'] - len(review_kigo)}／全2組）"
+    )
+    render_participant_header(round_label, completed_sets, total_sets)
+    render_voting_fragment(exp, ss, order_ids, cand_map)
 
 
 def render_admin() -> None:
@@ -888,18 +1046,26 @@ def render_admin() -> None:
     )
 
     if not st.session_state.get("admin_ok"):
+        admin_password = str(st.secrets.get("ADMIN_PASSWORD") or "")
+        if not admin_password:
+            st.error("Secrets に ADMIN_PASSWORD が設定されていません。")
+            return
         with st.form("admin_login"):
             pwd = st.text_input("管理者パスワード", type="password")
             if st.form_submit_button("ログイン", type="primary", use_container_width=True):
-                if secrets.compare_digest(pwd, str(st.secrets["ADMIN_PASSWORD"])):
+                if secrets.compare_digest(pwd, admin_password):
                     st.session_state.admin_ok = True
                     st.rerun()
                 else:
                     st.error("パスワードが違います。")
         return
 
-    sb = get_sb()
-    exps = sb.table("experiments").select("*").order("created_at", desc=True).execute().data
+    try:
+        sb = get_sb()
+        exps = fetch_admin_experiments()
+    except Exception as exc:
+        st.error(f"Supabase からのデータ取得に失敗しました: {exc}")
+        return
 
     # KPIサマリー
     n_total = len(exps)
@@ -921,8 +1087,7 @@ def render_admin() -> None:
     tab1, tab2 = st.tabs(["進行確認・リンク・結果", "新規実験の作成"])
 
     with tab1:
-        if st.button("最新状態に更新"):
-            st.rerun()
+        st.button("最新状態に更新", on_click=clear_admin_cache)
         if not exps:
             st.info("まだ実験がありません。「新規実験の作成」タブから1件作成してください。")
 
@@ -936,62 +1101,60 @@ def render_admin() -> None:
 
         for idx, e in enumerate(exps):
             mode_tag = " [模擬テスト]" if e.get("dry_run") else ""
-            st_label = status_jp.get(e["status"], e["status"])
+            st_label = status_jp.get(e.get("status", ""), str(e.get("status", "")))
+            safe_id = _safe_filename_part(e.get("anon_participant_id"))
             with st.expander(
-                f"{e['anon_participant_id']}{mode_tag} ｜ {st_label} ｜ Round {e['current_round']}",
+                f"{e.get('anon_participant_id', '')}{mode_tag} ｜ {st_label} ｜ Round {e.get('current_round', '-')}",
                 expanded=(idx == 0),
             ):
-                exp_sets = (
-                    sb.table("selection_sets")
-                    .select("*")
-                    .eq("experiment_id", e["id"])
-                    .order("round_no")
-                    .execute()
-                    .data
-                )
-                exp_votes = sb.table("votes").select("*").eq("experiment_id", e["id"]).execute().data
-                exp_cands = sb.table("candidates").select("*").eq("experiment_id", e["id"]).execute().data
+                try:
+                    details = fetch_admin_experiment_details(e["id"])
+                except Exception as exc:
+                    st.error(f"詳細データの取得に失敗しました: {exc}")
+                    continue
+                exp_sets = details["selection_sets"]
+                exp_votes = details["votes"]
+                exp_cands = details["candidates"]
+                logs = details["logs"]
 
                 st.markdown("**参加者用リンクパラメータ**（アプリURLの末尾に付けて案内）")
                 st.code(f"?token={e['participant_token']}")
 
                 b1, b2 = st.columns(2)
                 with b1:
-                    next_active = not e["token_active"]
+                    next_active = not e.get("token_active", False)
                     if st.button(
-                        "リンクを失効する" if e["token_active"] else "リンクを再有効化する",
+                        "リンクを失効する" if e.get("token_active") else "リンクを再有効化する",
                         key=f"act_{e['id']}",
                         use_container_width=True,
                     ):
-                        sb.table("experiments").update({"token_active": next_active, "updated_at": now_iso()}).eq(
-                            "id", e["id"]
-                        ).execute()
-                        st.rerun()
+                        try:
+                            sb.table("experiments").update({"token_active": next_active, "updated_at": now_iso()}).eq(
+                                "id", e["id"]
+                            ).execute()
+                        except Exception as exc:
+                            st.error(f"リンク状態の更新に失敗しました: {exc}")
+                        else:
+                            clear_admin_cache()
+                            st.rerun()
                 with b2:
-                    if e["status"] == "error":
+                    if e.get("status") == "error":
                         if st.button("エラーから非同期再実行", key=f"retry_{e['id']}", use_container_width=True):
                             job = resolve_retry_job_type(e, exp_sets, exp_votes)
                             next_status = "generating" if job == "generate_initial" else "updating"
-                            sb.table("experiments").update(
-                                {"status": next_status, "updated_at": now_iso()}
-                            ).eq("id", e["id"]).execute()
                             try:
+                                sb.table("experiments").update(
+                                    {"status": next_status, "updated_at": now_iso()}
+                                ).eq("id", e["id"]).execute()
                                 trigger_github_worker(e["id"], job)
                             except Exception as exc:
                                 record_dispatch_failure(sb, e, job, exc)
+                                clear_admin_cache()
                                 st.error(f"再実行のリクエストに失敗しました: {exc}")
                             else:
+                                clear_admin_cache()
                                 st.rerun()
 
-                logs = (
-                    sb.table("execution_logs")
-                    .select("job_type, status, input_tokens, output_tokens, duration_ms, error_message, created_at")
-                    .eq("experiment_id", e["id"])
-                    .order("created_at", desc=True)
-                    .limit(5)
-                    .execute()
-                    .data
-                )
                 if logs:
                     st.caption("直近の非同期実行ログ")
                     st.dataframe(logs, use_container_width=True)
@@ -1009,8 +1172,8 @@ def render_admin() -> None:
                 with d1:
                     st.download_button(
                         "manifest.json",
-                        data=json.dumps(e, ensure_ascii=False, indent=2),
-                        file_name=f"manifest_{e['anon_participant_id']}.json",
+                        data=json.dumps(e, ensure_ascii=False, indent=2, default=str),
+                        file_name=f"manifest_{safe_id}.json",
                         mime="application/json",
                         key=f"dl_m_{e['id']}",
                         use_container_width=True,
@@ -1019,7 +1182,7 @@ def render_admin() -> None:
                     st.download_button(
                         "summary.csv",
                         data=build_summary_csv(e, rows),
-                        file_name=f"summary_{e['anon_participant_id']}.csv",
+                        file_name=f"summary_{safe_id}.csv",
                         mime="text/csv",
                         key=f"dl_s_{e['id']}",
                         disabled=not bool(rows),
@@ -1028,15 +1191,15 @@ def render_admin() -> None:
                 with d3:
                     trial_payload = {
                         "experiment": e,
-                        "policies": sb.table("policy_versions").select("*").eq("experiment_id", e["id"]).execute().data,
+                        "policies": details["policies"],
                         "candidates": exp_cands,
                         "selection_sets": exp_sets,
                         "votes": exp_votes,
                     }
                     st.download_button(
-                        f"trial_{e['anon_participant_id']}.json",
-                        data=json.dumps(trial_payload, ensure_ascii=False, indent=2),
-                        file_name=f"trial_{e['anon_participant_id']}.json",
+                        f"trial_{safe_id}.json",
+                        data=json.dumps(trial_payload, ensure_ascii=False, indent=2, default=str),
+                        file_name=f"trial_{safe_id}.json",
                         mime="application/json",
                         key=f"dl_t_{e['id']}",
                         use_container_width=True,
@@ -1073,33 +1236,41 @@ def render_admin() -> None:
                     st.error("最終評価の兼題には、見直し用の兼題と重複しない未使用の1題を指定してください。")
                 else:
                     token = secrets.token_urlsafe(16)
-                    created = (
-                        sb.table("experiments")
-                        .insert(
-                            {
-                                "anon_participant_id": clean_anon_id,
-                                "participant_token": token,
-                                "provider": provider,
-                                "model_id": model_id,
-                                "dry_run": dry_run,
-                                "review_kigo": kigo_list,
-                                "final_kigo": clean_final_kigo,
-                                "random_seed": int(seed),
-                                "status": "generating",
-                            }
-                        )
-                        .execute()
-                        .data[0]
-                    )
                     try:
-                        trigger_github_worker(created["id"], "generate_initial")
-                    except Exception as exc:
-                        record_dispatch_failure(sb, created, "generate_initial", exc)
-                        st.error(
-                            f"実験は作成されましたが、GitHub Actions の起動に失敗しました: {exc}（一覧タブから再実行できます）"
+                        insert_res = (
+                            sb.table("experiments")
+                            .insert(
+                                {
+                                    "anon_participant_id": clean_anon_id,
+                                    "participant_token": token,
+                                    "provider": provider,
+                                    "model_id": model_id,
+                                    "dry_run": dry_run,
+                                    "review_kigo": kigo_list,
+                                    "final_kigo": clean_final_kigo,
+                                    "random_seed": int(seed),
+                                    "status": "generating",
+                                }
+                            )
+                            .execute()
                         )
+                        if not insert_res.data:
+                            raise RuntimeError("実験レコードの作成結果が空でした。")
+                        created = insert_res.data[0]
+                    except Exception as exc:
+                        st.error(f"実験の作成に失敗しました: {exc}")
                     else:
-                        st.success(f"実験を作成し、非同期生成を開始しました。参加トークン: `?token={token}`")
+                        try:
+                            trigger_github_worker(created["id"], "generate_initial")
+                        except Exception as exc:
+                            record_dispatch_failure(sb, created, "generate_initial", exc)
+                            clear_admin_cache()
+                            st.error(
+                                f"実験は作成されましたが、GitHub Actions の起動に失敗しました: {exc}（一覧タブから再実行できます）"
+                            )
+                        else:
+                            clear_admin_cache()
+                            st.success(f"実験を作成し、非同期生成を開始しました。参加トークン: `?token={token}`")
 
 
 inject_css()
