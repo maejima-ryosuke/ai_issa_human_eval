@@ -1,0 +1,48 @@
+name: AI Issa Async Worker
+
+on:
+  workflow_dispatch:
+    inputs:
+      experiment_id:
+        description: "UUID of the experiment in Supabase"
+        required: true
+        type: string
+      job_type:
+        description: "generate_initial | update_and_next"
+        required: true
+        type: string
+
+# 同じ実験IDに対する二重実行・重複課金を防止
+concurrency:
+  group: ai-issa-${{ github.event.inputs.experiment_id }}
+  cancel-in-progress: false
+
+jobs:
+  run-async-step:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: |
+          pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run haiku_loop async worker
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+        run: |
+          python worker/run_async_step.py \
+            --experiment-id "${{ github.event.inputs.experiment_id }}" \
+            --job-type "${{ github.event.inputs.job_type }}"
