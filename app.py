@@ -93,6 +93,20 @@ CUSTOM_CSS = """
     color: var(--accent);
     border: 1px solid var(--border);
   }
+  .issa-pulse-dot {
+    display: inline-block;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: #d97706;
+    margin-right: 6px;
+    vertical-align: middle;
+    animation: issa-pulse 1.4s ease-in-out infinite;
+  }
+  @keyframes issa-pulse {
+    0%, 100% { opacity: 1; transform: scale(1); }
+    50% { opacity: 0.35; transform: scale(0.8); }
+  }
 
   /* ガイド・情報カード */
   .issa-card {
@@ -364,6 +378,7 @@ def _toggle_tokusen(cid: str) -> None:
         st.session_state.tokusen_id = cid
         if cid in namisen_ids:
             namisen_ids.remove(cid)
+    st.session_state.draft_saved = False
 
 
 def _toggle_namisen(cid: str) -> None:
@@ -371,10 +386,12 @@ def _toggle_namisen(cid: str) -> None:
     namisen_ids = st.session_state.setdefault("namisen_ids", [])
     if cid in namisen_ids:
         namisen_ids.remove(cid)
+        st.session_state.draft_saved = False
     elif len(namisen_ids) < 4:
         if tokusen_id == cid:
             st.session_state.tokusen_id = None
         namisen_ids.append(cid)
+        st.session_state.draft_saved = False
     else:
         st.session_state.namisen_limit_toast = True
 
@@ -536,8 +553,8 @@ def build_summary_csv(exp: dict[str, Any], rows: list[dict[str, Any]]) -> str:
     for r in rows:
         writer.writerow(
             [
-                exp["anon_participant_id"],
-                exp["final_kigo"],
+                exp.get("anon_participant_id", ""),
+                exp.get("final_kigo", ""),
                 r["条件"],
                 r["候補句数"],
                 r["特選数"],
@@ -562,6 +579,50 @@ def render_participant_header(title: str, completed_sets: int, total_sets: int) 
         """,
         unsafe_allow_html=True,
     )
+
+
+@st.fragment(run_every=5)
+def render_preparing_status_fragment(exp_id: str, status: str) -> None:
+    poll_failed = False
+    if not st.session_state.pop("_prep_skip_first_poll", False):
+        try:
+            res = get_sb().table("experiments").select("status, token_active").eq("id", exp_id).execute()
+            row = res.data[0] if res.data else None
+        except Exception:
+            row = None
+            poll_failed = True
+        if row is not None:
+            latest_status = row.get("status")
+            if not row.get("token_active") or (latest_status and latest_status not in ("generating", "updating")):
+                st.rerun(scope="app")
+                return
+
+    if status == "generating":
+        pill_text = "初回を準備中"
+        heading = "候補句を準備しています"
+    else:
+        pill_text = "送信済み・次の回を準備中"
+        heading = "ご選句を受け付けました"
+
+    st.markdown(
+        f"""
+        <div class="issa-card" style="text-align:center;padding:32px 24px;">
+          <span class="issa-progress-pill" style="background:#fef3c7;color:#92400e;border-color:#fde68a;">
+            <span class="issa-pulse-dot"></span>{pill_text}
+          </span>
+          <h2 style="font-size:1.2rem;margin:16px 0 8px 0;">{heading}</h2>
+          <p style="font-size:0.9rem;color:#5f666f;line-height:1.75;max-width:460px;margin:0 auto;">
+            現在、裏側で候補句を準備しています（通常1〜3分程度）。準備が完了すると自動的に次の選句画面へ切り替わります。このままお待ちいただくか、後日同じリンクから再開してください。
+          </p>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+    if st.button("今すぐ最新状態を確認する", type="primary", use_container_width=True):
+        if poll_failed:
+            st.toast("通信エラーが発生しました。少し待ってから再度お試しください。")
+        else:
+            st.toast("現在も準備中です。完了すると自動で切り替わります。")
 
 
 @st.fragment
@@ -650,23 +711,36 @@ def render_voting_fragment(
                             .data
                             or []
                         )
-                        if already and already[0].get("status") == "finalized":
-                            st.session_state.confirm_mode = False
-                            st.rerun(scope="app")
-                            return
-
-                        sb.table("votes").upsert(
-                            {
-                                "selection_set_id": ss["id"],
-                                "experiment_id": exp["id"],
-                                "anon_participant_id": exp["anon_participant_id"],
-                                "status": "finalized",
-                                "tokusen_candidate_id": tokusen_id,
-                                "namisen_candidate_ids": namisen_ids,
-                                "finalized_at": now_iso(),
-                            },
-                            on_conflict="selection_set_id",
-                        ).execute()
+                        already_finalized = bool(already and already[0].get("status") == "finalized")
+                        if already_finalized:
+                            exp_now = (
+                                sb.table("experiments")
+                                .select("status, current_round")
+                                .eq("id", exp["id"])
+                                .execute()
+                                .data
+                                or []
+                            )
+                            if exp_now and (
+                                exp_now[0].get("status") != "waiting_vote"
+                                or exp_now[0].get("current_round") != ss["round_no"]
+                            ):
+                                st.session_state.confirm_mode = False
+                                st.rerun(scope="app")
+                                return
+                        else:
+                            sb.table("votes").upsert(
+                                {
+                                    "selection_set_id": ss["id"],
+                                    "experiment_id": exp["id"],
+                                    "anon_participant_id": exp["anon_participant_id"],
+                                    "status": "finalized",
+                                    "tokusen_candidate_id": tokusen_id,
+                                    "namisen_candidate_ids": namisen_ids,
+                                    "finalized_at": now_iso(),
+                                },
+                                on_conflict="selection_set_id",
+                            ).execute()
 
                         if ss["purpose"] == "review":
                             sb.table("experiments").update({"status": "updating", "updated_at": now_iso()}).eq(
@@ -917,24 +991,12 @@ def render_participant(token: str) -> None:
             st.rerun()
         return
 
-    # 2. 非同期ステータス表示
+    # 2. 非同期ステータス表示（5秒ごとに自動確認し、完了したら自動で次画面へ遷移）
     if exp.get("status") in ("generating", "updating"):
-        render_participant_header("次の回を準備中", completed_sets, total_sets)
-        st.markdown(
-            """
-            <div class="issa-card" style="text-align:center;padding:32px 24px;">
-              <span class="issa-progress-pill" style="background:#fef3c7;color:#92400e;border-color:#fde68a;">
-                送信済み・次の回を準備中
-              </span>
-              <h2 style="font-size:1.2rem;margin:16px 0 8px 0;">ご選句を受け付けました</h2>
-              <p style="font-size:0.9rem;color:#5f666f;line-height:1.75;max-width:460px;margin:0 auto;">
-                現在、裏側で次の候補句を準備しています（通常1〜3分程度）。このまま少し待ってから下のボタンを押すか、後日同じリンクから再開してください。
-              </p>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
-        st.button("最新状態を確認する", type="primary", use_container_width=True)
+        header_title = "初回を準備中" if exp.get("status") == "generating" else "次の回を準備中"
+        render_participant_header(header_title, completed_sets, total_sets)
+        st.session_state["_prep_skip_first_poll"] = True
+        render_preparing_status_fragment(exp["id"], str(exp.get("status")))
         return
 
     if exp.get("status") == "completed":
@@ -1069,9 +1131,9 @@ def render_admin() -> None:
 
     # KPIサマリー
     n_total = len(exps)
-    n_wait = sum(1 for e in exps if e["status"] == "waiting_vote")
-    n_busy = sum(1 for e in exps if e["status"] in ("generating", "updating"))
-    n_done = sum(1 for e in exps if e["status"] == "completed")
+    n_wait = sum(1 for e in exps if e.get("status") == "waiting_vote")
+    n_busy = sum(1 for e in exps if e.get("status") in ("generating", "updating"))
+    n_done = sum(1 for e in exps if e.get("status") == "completed")
     st.markdown(
         f"""
         <div class="admin-kpi-grid">
@@ -1118,7 +1180,7 @@ def render_admin() -> None:
                 logs = details["logs"]
 
                 st.markdown("**参加者用リンクパラメータ**（アプリURLの末尾に付けて案内）")
-                st.code(f"?token={e['participant_token']}")
+                st.code(f"?token={e.get('participant_token', '')}")
 
                 b1, b2 = st.columns(2)
                 with b1:
@@ -1270,7 +1332,9 @@ def render_admin() -> None:
                             )
                         else:
                             clear_admin_cache()
-                            st.success(f"実験を作成し、非同期生成を開始しました。参加トークン: `?token={token}`")
+                            st.success(
+                                f"実験を作成し、非同期生成を開始しました。参加トークン: `?token={token}`（一覧タブへ反映するには「最新状態に更新」を押してください）"
+                            )
 
 
 inject_css()
