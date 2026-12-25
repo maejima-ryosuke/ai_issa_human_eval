@@ -1,0 +1,88 @@
+name: Selection app availability
+on:
+  schedule:
+    - cron: '17 * * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/availability.yml']
+
+permissions: {}
+concurrency:
+  group: selection-availability
+  cancel-in-progress: false
+
+jobs:
+  database:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Check Supabase without retrieving any rows
+        env:
+          BASE: ${{ secrets.SUPABASE_URL }}
+          KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: |
+          python3 - <<'PY'
+          import os, re, time, http.client
+          base = os.environ['BASE'].strip().rstrip('/')
+          key = os.environ['KEY'].strip()
+          if not key or not re.fullmatch(r'https://[a-z0-9]+\.supabase\.co', base):
+              raise SystemExit('Check Supabase Actions secrets')
+          headers = {'apikey': key}
+          if key.startswith('eyJ'):
+              headers['Authorization'] = 'Bearer ' + key
+          for attempt in range(3):
+              conn = http.client.HTTPSConnection(base[8:], timeout=15)
+              try:
+                  conn.request('HEAD', '/rest/v1/experiments?select=id&limit=0', headers=headers)
+                  status = conn.getresponse().status
+                  print('Supabase HTTP', status)
+                  if status in (200, 206):
+                      break
+              except Exception as exc:
+                  print('Supabase connection error:', type(exc).__name__)
+              finally:
+                  conn.close()
+              if attempt < 2:
+                  time.sleep(15)
+          else:
+              raise SystemExit('Check project pause status, URL and credentials')
+          PY
+
+  streamlit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - name: Install browser driver
+        run: python3 -m pip install playwright==1.55.0
+      - name: Check rendered public landing page and wake if sleeping
+        run: |
+          python3 - <<'PY'
+          import time, re
+          from playwright.sync_api import sync_playwright, Error
+          url = 'https://aiissahumaneval-j8bterbytvgpyapjsivcp8.streamlit.app/'
+          with sync_playwright() as p:
+              browser = p.chromium.launch(channel='chrome')
+              for attempt in range(2):
+                  page = browser.new_page()
+                  try:
+                      page.goto(url, wait_until='domcontentloaded', timeout=30000)
+                      deadline = time.monotonic() + 95
+                      woke = False
+                      while time.monotonic() < deadline:
+                          for frame in page.frames:
+                              if frame.get_by_text('専用リンクからアクセスしてください', exact=True).first.is_visible():
+                                  print('Streamlit landing page rendered')
+                                  browser.close()
+                                  raise SystemExit(0)
+                              wake = frame.get_by_role('button', name=re.compile(r'^Yes, get this app back up!?$', re.I))
+                              if not woke and wake.first.is_visible():
+                                  wake.first.click(timeout=5000)
+                                  woke = True
+                                  print('Requested wake-up')
+                          page.wait_for_timeout(2000)
+                  except Error as exc:
+                      print('Browser check failed:', type(exc).__name__)
+                  page.close()
+              raise SystemExit('Streamlit landing page unavailable')
+          PY
