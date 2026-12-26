@@ -1,0 +1,64 @@
+<button type="button" id="issa-sound" aria-pressed="false" hidden>選句の効果音</button>
+<script>
+(() => {
+  const button = document.getElementById("issa-sound");
+  const Audio = window.AudioContext || window.webkitAudioContext;
+  if (!button || !Audio) return;
+
+  // Streamlit can remount this control on each fragment update.
+  const key = "issa.sound.v1";
+  const state = window.__issaFeedback ??= { enabled: false };
+  if (!state.initialized) {
+    try { state.enabled = localStorage.getItem(key) === "on"; } catch {}
+    state.initialized = true;
+  }
+  function paint() {
+    button.hidden = false;
+    button.setAttribute("aria-pressed", String(state.enabled));
+    button.textContent = "選句の効果音　" + (state.enabled ? "オン" : "オフ");
+  }
+  function unlock() {
+    if (!state.enabled) return;
+    try {
+      const ctx = state.ctx ??= new Audio();
+      if (ctx.state !== "running") ctx.resume().catch(() => {});
+    } catch {}
+  }
+  function tap(release) {
+    const ctx = state.ctx;
+    if (!state.enabled || !ctx || ctx.state === "closed") return;
+    // Short, damped wood-like transient. No audio files or network requests.
+    try {
+      const start = ctx.currentTime;
+      const voice = ctx.createOscillator();
+      const envelope = ctx.createGain();
+      voice.frequency.setValueAtTime(release ? 440 : 760, start);
+      voice.frequency.exponentialRampToValueAtTime(release ? 280 : 510, start + .045);
+      envelope.gain.setValueAtTime(0, start);
+      envelope.gain.linearRampToValueAtTime(.055, start + .003);
+      envelope.gain.exponentialRampToValueAtTime(.0001, start + .074);
+      voice.connect(envelope).connect(ctx.destination);
+      voice.start(start);
+      voice.stop(start + .08);
+    } catch {}
+  }
+  if (!state.listen) {
+    state.listen = event => {
+      if (event.target.closest?.(".st-key-feed button")) unlock();
+    };
+    document.addEventListener("click", state.listen, true);
+  }
+  button.onclick = () => {
+    state.enabled = !state.enabled;
+    try { localStorage.setItem(key, state.enabled ? "on" : "off"); } catch {}
+    paint();
+    if (state.enabled) { unlock(); tap(false); }
+  };
+  paint();
+  const event = "__EVENT__";
+  if (event && event !== state.last) {
+    state.last = event;
+    tap(event.startsWith("remove-"));
+  }
+})();
+</script>

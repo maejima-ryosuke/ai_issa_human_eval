@@ -1,4 +1,4 @@
-streamlit>=1.38.0
+streamlit>=1.60.0
 supabase>=2.7.0
 requests>=2.32.0
 openai>=1.0.0

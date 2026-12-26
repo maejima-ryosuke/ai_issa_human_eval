@@ -100,9 +100,16 @@ def _safe_filename_part(value: Any) -> str:
     return cleaned or "unknown"
 
 
+def _selection_feedback(removed: bool) -> None:
+    # No candidate identifiers or participant data enter the script.
+    action = "remove" if removed else "select"
+    st.session_state.selection_event = f"{action}-{secrets.token_hex(8)}"
+
+
 def _toggle_tokusen(cid: str) -> None:
     tokusen_id = st.session_state.setdefault("tokusen_id", None)
     namisen_ids = st.session_state.setdefault("namisen_ids", [])
+    _selection_feedback(tokusen_id == cid)
     if tokusen_id == cid:
         st.session_state.tokusen_id = None
     else:
@@ -116,9 +123,11 @@ def _toggle_namisen(cid: str) -> None:
     tokusen_id = st.session_state.setdefault("tokusen_id", None)
     namisen_ids = st.session_state.setdefault("namisen_ids", [])
     if cid in namisen_ids:
+        _selection_feedback(True)
         namisen_ids.remove(cid)
         st.session_state.draft_saved = False
     elif len(namisen_ids) < 4:
+        _selection_feedback(False)
         if tokusen_id == cid:
             st.session_state.tokusen_id = None
         namisen_ids.append(cid)
@@ -306,6 +315,8 @@ def render_participant_header(title: str, completed_sets: int, total_sets: int) 
             <h1 class="issa-title">{html.escape(title)}</h1>
           </div>
           <span class="issa-progress-pill">完了 {completed_sets} / {total_sets} 組</span>
+          <progress class="issa-round-progress" aria-label="完了した組数"
+                    value="{completed_sets}" max="{total_sets}"></progress>
         </div>
         """,
         unsafe_allow_html=True,
@@ -526,6 +537,18 @@ def render_voting_fragment(
     t_count = int(bool(st.session_state.tokusen_id))
     n_count = len(st.session_state.namisen_ids)
     ready = t_count == 1 and n_count == 4
+    event = st.session_state.pop("selection_event", "")
+    sound = Path(__file__).with_name("selection_sound.html").read_text(encoding="utf-8")
+    st.html(sound.replace("__EVENT__", event), unsafe_allow_javascript=True)
+
+    remaining = []
+    if not t_count:
+        remaining.append("特選1句")
+    if n_count < 4:
+        remaining.append(f"並選{4 - n_count}句")
+    hint = "5句そろいました。提出前に確認できます。" if ready else "あと" + "、".join(remaining)
+    slots = ["special" if t_count else ""] + ["regular"] * n_count + [""] * (4 - n_count)
+    slot_html = "".join(f'<span class="{kind}"></span>' for kind in slots)
     with st.container(key="ballot"):
         feed, review = st.columns([1.8, 1], gap="medium")
         with feed, st.container(key="feed"):
@@ -592,6 +615,8 @@ def render_voting_fragment(
             st.markdown(
                 f"""
                 <div class="selection-heading" id="selection-review">選んだ句　{t_count + n_count} / 5</div>
+                <div class="issa-slots" aria-hidden="true">{slot_html}</div>
+                <div class="issa-hint" role="status">{hint}</div>
                 <div class="pick-section">
                   <span class="haiku-badge badge-tokusen">特選</span>　{t_count} / 1
                   {picked([st.session_state.tokusen_id]) or '<div class="picked">最も良い句を1句</div>'}
@@ -606,7 +631,6 @@ def render_voting_fragment(
                 """,
                 unsafe_allow_html=True,
             )
-            st.caption("提出前に内容を確認できます。" if ready else "特選1句と並選4句を選ぶと確認へ進めます。")
             if st.button("下書きを保存", use_container_width=True):
                 try:
                     sb = get_sb()

@@ -93,3 +93,26 @@
   .issa-sticky-inner {gap:6px;font-size:.82rem}
   .issa-sticky-inner .haiku-badge {padding:4px 8px}
 }
+
+/* Selection feedback remains legible with audio and motion disabled. */
+#issa-sound {
+  border:1px solid var(--border); background:white; color:var(--accent);
+  font:inherit; font-size:.9rem; border-radius:24px; padding:8px 16px;
+  min-height:44px; cursor:pointer;
+}
+#issa-sound[aria-pressed="true"] {background:var(--accent);color:white}
+.issa-round-progress {width:100%;height:6px;display:block;accent-color:var(--accent);border:0}
+.issa-round-progress::-webkit-progress-bar {background:#c7dbd1;border-radius:8px}
+.issa-round-progress::-webkit-progress-value {background:var(--accent);border-radius:8px}
+.issa-slots {display:flex;gap:5px;margin:8px 0 12px}
+.issa-slots span {flex:1;height:7px;background:#c8d6ce;border-radius:8px}
+.issa-slots span:first-child {margin-right:7px}
+.issa-slots .special {background:var(--tokusen)}
+.issa-slots .regular {background:var(--namisen)}
+.issa-hint {color:#304f43;font-size:.94rem;line-height:1.6}
+.st-key-feed button:active {background:#b6e2cd}
+@media (prefers-reduced-motion:no-preference) {
+  .st-key-feed button {transition:transform 100ms ease-out,background-color 120ms}
+  .st-key-feed button:active {transform:scale(.97)}
+  .st-key-feed [class*="st-key-poem-"] {transition:background-color 160ms,border-color 160ms}
+}
