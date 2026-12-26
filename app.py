@@ -13,6 +13,7 @@ import json
 import re
 import secrets
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 import requests
@@ -22,7 +23,7 @@ from supabase import create_client
 st.set_page_config(
     page_title="AI一茶くん 人間選句アプリ",
     page_icon="🎋",
-    layout="centered",
+    layout="wide",
     initial_sidebar_state="collapsed",
 )
 
@@ -31,277 +32,7 @@ MODEL_CHOICES = {
     "Anthropic": ["claude-sonnet-4-6", "claude-haiku-4-5-20251001", "claude-opus-4-8"],
 }
 
-CUSTOM_CSS = """
-<style>
-  :root {
-    --paper: #faf8f4;
-    --surface: #ffffff;
-    --ink: #1e242b;
-    --muted: #5f666f;
-    --border: #e5e0d5;
-    --tokusen: #b53b2e;
-    --tokusen-bg: #fdf2f0;
-    --namisen: #2c5282;
-    --namisen-bg: #eff6ff;
-    --accent: #3d5a4c;
-  }
-
-  /* 全体の和紙トーン背景・文字色 */
-  .stApp {
-    background-color: var(--paper) !important;
-    color: var(--ink) !important;
-  }
-  .block-container {
-    max-width: 820px !important;
-    padding-top: 1.5rem !important;
-    padding-bottom: 6.5rem !important;
-  }
-
-  /* ヘッダーカード */
-  .issa-header {
-    background: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: 16px;
-    padding: 18px 22px;
-    margin-bottom: 16px;
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    gap: 12px;
-    flex-wrap: wrap;
-    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04);
-  }
-  .issa-subtitle {
-    font-size: 0.78rem;
-    color: var(--muted);
-    margin: 0 0 2px 0;
-  }
-  .issa-title {
-    font-size: 1.3rem;
-    font-weight: 700;
-    color: var(--ink);
-    margin: 0;
-    letter-spacing: 0.02em;
-  }
-  .issa-progress-pill {
-    display: inline-block;
-    padding: 4px 12px;
-    border-radius: 999px;
-    font-size: 0.78rem;
-    font-weight: 600;
-    background: #f3efe6;
-    color: var(--accent);
-    border: 1px solid var(--border);
-  }
-  .issa-pulse-dot {
-    display: inline-block;
-    width: 8px;
-    height: 8px;
-    border-radius: 50%;
-    background: #d97706;
-    margin-right: 6px;
-    vertical-align: middle;
-    animation: issa-pulse 1.4s ease-in-out infinite;
-  }
-  @keyframes issa-pulse {
-    0%, 100% { opacity: 1; transform: scale(1); }
-    50% { opacity: 0.35; transform: scale(0.8); }
-  }
-
-  /* ガイド・情報カード */
-  .issa-card {
-    background: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: 16px;
-    padding: 20px 22px;
-    margin-bottom: 14px;
-    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.03);
-  }
-  .issa-grid-3 {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
-    gap: 12px;
-    margin: 14px 0;
-  }
-  .issa-mini-card {
-    background: var(--paper);
-    border: 1px solid var(--border);
-    border-radius: 12px;
-    padding: 13px 15px;
-  }
-  .issa-mini-label {
-    font-size: 0.74rem;
-    font-weight: 600;
-    color: var(--muted);
-    margin: 0 0 4px 0;
-  }
-  .issa-mini-val {
-    font-size: 0.96rem;
-    font-weight: 700;
-    color: var(--ink);
-    margin: 0 0 3px 0;
-  }
-  .issa-mini-sub {
-    font-size: 0.74rem;
-    color: var(--muted);
-    margin: 0;
-  }
-  .issa-note-box {
-    background: #f7f4ec;
-    border: 1px solid var(--border);
-    border-radius: 12px;
-    padding: 13px 16px;
-    font-size: 0.82rem;
-    color: #4b525a;
-    line-height: 1.65;
-  }
-
-  /* 兼題バナー */
-  .issa-kigo-banner {
-    background: var(--surface);
-    border: 1px solid var(--border);
-    border-left: 5px solid var(--accent);
-    border-radius: 14px;
-    padding: 14px 18px;
-    margin-bottom: 14px;
-  }
-  .issa-kigo-tag {
-    display: inline-block;
-    background: var(--accent);
-    color: #ffffff;
-    font-size: 0.72rem;
-    font-weight: 700;
-    padding: 2px 8px;
-    border-radius: 6px;
-    margin-right: 8px;
-    vertical-align: middle;
-  }
-  .issa-kigo-word {
-    font-family: "Hiragino Mincho ProN", "Yu Mincho", "Noto Serif JP", Georgia, serif;
-    font-size: 1.35rem;
-    font-weight: 700;
-    color: var(--ink);
-    vertical-align: middle;
-  }
-
-  /* 句カード */
-  .haiku-card {
-    border-radius: 12px;
-    padding: 12px 15px;
-    margin-bottom: 4px;
-    border: 1px solid var(--border);
-    background: var(--surface);
-    display: flex;
-    align-items: center;
-    gap: 12px;
-  }
-  .haiku-card.is-tokusen {
-    background: var(--tokusen-bg);
-    border: 1.5px solid var(--tokusen);
-    border-left: 5px solid var(--tokusen);
-  }
-  .haiku-card.is-namisen {
-    background: var(--namisen-bg);
-    border: 1.5px solid var(--namisen);
-    border-left: 5px solid var(--namisen);
-  }
-  .haiku-num {
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    font-size: 0.8rem;
-    font-weight: 700;
-    color: var(--muted);
-    min-width: 24px;
-  }
-  .haiku-badge {
-    display: inline-block;
-    padding: 2px 8px;
-    border-radius: 6px;
-    font-size: 0.72rem;
-    font-weight: 700;
-    min-width: 44px;
-    text-align: center;
-    flex-shrink: 0;
-  }
-  .badge-tokusen { background: var(--tokusen); color: #ffffff; }
-  .badge-namisen { background: var(--namisen); color: #ffffff; }
-  .badge-none { background: #f3efe6; color: #8b9199; }
-  .haiku-body {
-    font-family: "Hiragino Mincho ProN", "Yu Mincho", "Noto Serif JP", Georgia, serif;
-    font-size: 1.12rem;
-    letter-spacing: 0.06em;
-    line-height: 1.7;
-    color: var(--ink);
-    word-break: keep-all;
-  }
-
-  /* 画面下部 固定ステータスバー */
-  .issa-sticky-bar {
-    position: fixed;
-    left: 0;
-    right: 0;
-    bottom: 0;
-    z-index: 999;
-    background: rgba(255, 255, 255, 0.96);
-    backdrop-filter: blur(6px);
-    border-top: 1px solid var(--border);
-    box-shadow: 0 -4px 16px rgba(0, 0, 0, 0.06);
-    padding: 10px 16px;
-  }
-  .issa-sticky-inner {
-    max-width: 820px;
-    margin: 0 auto;
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    gap: 12px;
-    flex-wrap: wrap;
-    font-size: 0.88rem;
-  }
-
-  /* Streamlitボタンの微調整 */
-  div.stButton > button,
-  div.stDownloadButton > button,
-  div.stFormSubmitButton > button {
-    border-radius: 10px !important;
-    font-weight: 600 !important;
-    border: 1px solid #d6cfc2 !important;
-    background-color: var(--surface) !important;
-    color: var(--ink) !important;
-  }
-  div.stButton > button[kind="primary"],
-  div.stButton > button[data-testid="stBaseButton-primary"],
-  div.stButton > button[data-testid="baseButton-primary"],
-  div.stFormSubmitButton > button[kind="primary"],
-  div.stFormSubmitButton > button[data-testid="stBaseButton-primary"],
-  div.stFormSubmitButton > button[data-testid="baseButton-primary"] {
-    background-color: var(--accent) !important;
-    border-color: var(--accent) !important;
-    color: #ffffff !important;
-  }
-  div.stButton > button:disabled,
-  div.stDownloadButton > button:disabled,
-  div.stFormSubmitButton > button:disabled {
-    opacity: 0.45 !important;
-    cursor: not-allowed !important;
-  }
-
-  /* 管理者KPIカード */
-  .admin-kpi-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
-    gap: 10px;
-    margin-bottom: 16px;
-  }
-  .admin-kpi {
-    background: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: 12px;
-    padding: 12px 14px;
-  }
-  .admin-kpi-label { font-size: 0.75rem; color: var(--muted); margin: 0; }
-  .admin-kpi-num { font-size: 1.45rem; font-weight: 700; color: var(--ink); margin: 2px 0 0 0; }
-</style>
-"""
+CUSTOM_CSS = "<style>" + Path(__file__).with_name("layout.css").read_text(encoding="utf-8") + "</style>"
 
 
 def inject_css() -> None:
@@ -792,122 +523,129 @@ def render_voting_fragment(
         unsafe_allow_html=True,
     )
 
-    show_selected_only = st.toggle("選択中の句だけを表示", value=False, key=f"show_selected_{ss['id']}")
-    shown_count = 0
-
-    for idx, cid in enumerate(order_ids, start=1):
-        is_tokusen = st.session_state.tokusen_id == cid
-        is_namisen = cid in st.session_state.namisen_ids
-        if show_selected_only and not (is_tokusen or is_namisen):
-            continue
-        shown_count += 1
-
-        card_cls = "is-tokusen" if is_tokusen else ("is-namisen" if is_namisen else "")
-        badge_cls = "badge-tokusen" if is_tokusen else ("badge-namisen" if is_namisen else "badge-none")
-        badge_txt = "特選" if is_tokusen else ("並選" if is_namisen else "未選択")
-        haiku_escaped = html.escape(cand_map.get(cid, ""))
-
-        st.markdown(
-            f"""
-            <div class="haiku-card {card_cls}">
-              <span class="haiku-num">{idx:02d}</span>
-              <span class="haiku-badge {badge_cls}">{badge_txt}</span>
-              <span class="haiku-body">{haiku_escaped}</span>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
-        b_sp, b_t, b_n = st.columns([5.6, 2.2, 2.2])
-        with b_t:
-            st.button(
-                "特選を解除" if is_tokusen else "特選にする",
-                key=f"t_{ss['id']}_{idx}_{cid}",
-                on_click=_toggle_tokusen,
-                args=(cid,),
-                use_container_width=True,
-            )
-        with b_n:
-            st.button(
-                "並選を解除" if is_namisen else "並選にする",
-                key=f"n_{ss['id']}_{idx}_{cid}",
-                on_click=_toggle_namisen,
-                args=(cid,),
-                use_container_width=True,
-            )
-
-    if show_selected_only and shown_count == 0:
-        st.info("まだ選択中の句がありません。「選択中の句だけを表示」をオフにして句をお選びください。")
-
-    t_count = 1 if st.session_state.tokusen_id else 0
+    t_count = int(bool(st.session_state.tokusen_id))
     n_count = len(st.session_state.namisen_ids)
     ready = t_count == 1 and n_count == 4
+    with st.container(key="ballot"):
+        feed, review = st.columns([1.8, 1], gap="medium")
+        with feed, st.container(key="feed"):
+            show_selected_only = st.toggle("選択中の句だけを表示", value=False, key=f"show_selected_{ss['id']}")
+            shown_count = 0
 
-    # 画面下部の固定選択数バー
-    ready_hint = (
-        '<span style="color:#3d5a4c;font-weight:700;">✓ 5句選択済み・下のボタンから提出確認へ進めます</span>'
-        if ready
-        else '<span style="color:#5f666f;">特選1句・並選4句を選ぶと提出確認へ進めます</span>'
-    )
-    st.markdown(
-        f"""
-        <div class="issa-sticky-bar">
-          <div class="issa-sticky-inner">
-            <div>
-              <span class="haiku-badge badge-tokusen" style="margin-right:4px;">特選</span>
-              <strong style="margin-right:14px;">{t_count} / 1</strong>
-              <span class="haiku-badge badge-namisen" style="margin-right:4px;">並選</span>
-              <strong>{n_count} / 4</strong>
-            </div>
-            <div>{ready_hint}</div>
-          </div>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
+            for idx, cid in enumerate(order_ids, start=1):
+                is_tokusen = st.session_state.tokusen_id == cid
+                is_namisen = cid in st.session_state.namisen_ids
+                if show_selected_only and not (is_tokusen or is_namisen):
+                    continue
+                shown_count += 1
 
-    st.write("")
-    c1, c2 = st.columns(2)
-    with c1:
-        if st.button("下書きを保存", use_container_width=True):
-            try:
-                sb = get_sb()
-                existing_vote = (
-                    sb.table("votes")
-                    .select("status")
-                    .eq("selection_set_id", ss["id"])
-                    .execute()
-                    .data
-                    or []
+                card_cls = "is-tokusen" if is_tokusen else ("is-namisen" if is_namisen else "")
+                badge_cls = "badge-tokusen" if is_tokusen else ("badge-namisen" if is_namisen else "badge-none")
+                badge_txt = "特選" if is_tokusen else ("並選" if is_namisen else "")
+                badge = f'<span class="haiku-badge {badge_cls}">{badge_txt}</span>' if badge_txt else ""
+                haiku_escaped = html.escape(cand_map.get(cid, ""))
+
+                with st.container(key=f"poem-{idx}"):
+                    st.markdown(
+                        f"""
+                        <div class="haiku-card {card_cls}">
+                          <span class="haiku-num">{idx:02d}</span>
+                          {badge}
+                          <span class="haiku-body">{haiku_escaped}</span>
+                        </div>
+                        """,
+                        unsafe_allow_html=True,
+                    )
+                    b_t, b_n = st.columns(2)
+                    with b_t:
+                        st.button(
+                            "特選を解除" if is_tokusen else "特選にする",
+                            key=f"t_{ss['id']}_{idx}_{cid}",
+                            on_click=_toggle_tokusen,
+                            args=(cid,),
+                            use_container_width=True,
+                        )
+                    with b_n:
+                        st.button(
+                            "並選を解除" if is_namisen else "並選にする",
+                            key=f"n_{ss['id']}_{idx}_{cid}",
+                            on_click=_toggle_namisen,
+                            args=(cid,),
+                            use_container_width=True,
+                        )
+
+            if show_selected_only and shown_count == 0:
+                st.info("まだ選択中の句がありません。「選択中の句だけを表示」をオフにして句をお選びください。")
+
+        with review, st.container(key="review"):
+            def picked(ids: list[str]) -> str:
+                return "".join(
+                    f'<div class="picked"><span class="haiku-num">{i:02d}</span>'
+                    f'{html.escape(cand_map.get(cid, ""))}</div>'
+                    for i, cid in enumerate(order_ids, 1) if cid in ids
                 )
-                if existing_vote and existing_vote[0].get("status") == "finalized":
-                    st.warning("この回はすでに確定済みです。最新状態を読み込みます。")
-                    st.rerun(scope="app")
-                else:
-                    sb.table("votes").upsert(
-                        {
-                            "selection_set_id": ss["id"],
-                            "experiment_id": exp["id"],
-                            "anon_participant_id": exp["anon_participant_id"],
-                            "status": "draft",
-                            "tokusen_candidate_id": st.session_state.tokusen_id,
-                            "namisen_candidate_ids": st.session_state.namisen_ids,
-                            "draft_saved_at": now_iso(),
-                        },
-                        on_conflict="selection_set_id",
-                    ).execute()
-                    st.session_state.draft_saved = True
-                    st.success("下書きを保存しました（同じリンクから再開できます）。")
-            except Exception:
-                st.error("下書きの保存中に通信エラーが発生しました。少し待ってから再度お試しください。")
-    with c2:
-        st.button(
-            "提出確認へ進む",
-            type="primary",
-            disabled=not ready,
-            on_click=_set_confirm_mode,
-            args=(True,),
-            use_container_width=True,
-        )
+
+            counts = (
+                f'<span class="haiku-badge badge-tokusen">特選</span> {t_count} / 1 '
+                f'<span class="haiku-badge badge-namisen">並選</span> {n_count} / 4'
+            )
+            st.markdown(
+                f"""
+                <div class="selection-heading" id="selection-review">選んだ句　{t_count + n_count} / 5</div>
+                <div class="pick-section">
+                  <span class="haiku-badge badge-tokusen">特選</span>　{t_count} / 1
+                  {picked([st.session_state.tokusen_id]) or '<div class="picked">最も良い句を1句</div>'}
+                </div>
+                <div class="pick-section">
+                  <span class="haiku-badge badge-namisen">並選</span>　{n_count} / 4
+                  {picked(st.session_state.namisen_ids) or '<div class="picked">次に良い句を4句</div>'}
+                </div>
+                <div class="issa-sticky-bar" role="status">
+                  <div class="issa-sticky-inner">{counts} <a href="#selection-review" target="_self">選んだ句へ</a></div>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+            st.caption("提出前に内容を確認できます。" if ready else "特選1句と並選4句を選ぶと確認へ進めます。")
+            if st.button("下書きを保存", use_container_width=True):
+                try:
+                    sb = get_sb()
+                    existing_vote = (
+                        sb.table("votes")
+                        .select("status")
+                        .eq("selection_set_id", ss["id"])
+                        .execute()
+                        .data
+                        or []
+                    )
+                    if existing_vote and existing_vote[0].get("status") == "finalized":
+                        st.warning("この回はすでに確定済みです。最新状態を読み込みます。")
+                        st.rerun(scope="app")
+                    else:
+                        sb.table("votes").upsert(
+                            {
+                                "selection_set_id": ss["id"],
+                                "experiment_id": exp["id"],
+                                "anon_participant_id": exp["anon_participant_id"],
+                                "status": "draft",
+                                "tokusen_candidate_id": st.session_state.tokusen_id,
+                                "namisen_candidate_ids": st.session_state.namisen_ids,
+                                "draft_saved_at": now_iso(),
+                            },
+                            on_conflict="selection_set_id",
+                        ).execute()
+                        st.session_state.draft_saved = True
+                        st.success("下書きを保存しました（同じリンクから再開できます）。")
+                except Exception:
+                    st.error("下書きの保存中に通信エラーが発生しました。少し待ってから再度お試しください。")
+            st.button(
+                "提出確認へ進む",
+                type="primary",
+                disabled=not ready,
+                on_click=_set_confirm_mode,
+                args=(True,),
+                use_container_width=True,
+            )
 
 
 def render_participant(token: str) -> None:
@@ -1098,8 +836,8 @@ def render_admin() -> None:
         """
         <div class="issa-header">
           <div>
-            <p class="issa-subtitle">研究者向け管理画面（Supabase + GitHub Actions 非同期連携）</p>
-            <h1 class="issa-title">AI一茶くん 実験進行・リンク・集計管理</h1>
+            <p class="issa-subtitle">AI一茶くん　研究者向け</p>
+            <h1 class="issa-title">実験の管理</h1>
           </div>
           <span class="issa-progress-pill">ADMIN</span>
         </div>
@@ -1161,111 +899,116 @@ def render_admin() -> None:
             "error": "エラー",
         }
 
-        for idx, e in enumerate(exps):
-            mode_tag = " [模擬テスト]" if e.get("dry_run") else ""
-            st_label = status_jp.get(e.get("status", ""), str(e.get("status", "")))
+        if exps:
+            labels = {
+                e["id"]: (
+                    f"{e.get('anon_participant_id', '')}"
+                    f"{' [模擬テスト]' if e.get('dry_run') else ''} ｜ "
+                    f"{status_jp.get(e.get('status'), '未確認')} ｜ 第{e.get('current_round', '-')}組 ｜ {e['id'][:8]}"
+                )
+                for e in exps
+            }
+            selected_id = st.selectbox("実験を選択", list(labels), format_func=labels.get)
+            e = next(item for item in exps if item["id"] == selected_id)
             safe_id = _safe_filename_part(e.get("anon_participant_id"))
-            with st.expander(
-                f"{e.get('anon_participant_id', '')}{mode_tag} ｜ {st_label} ｜ Round {e.get('current_round', '-')}",
-                expanded=(idx == 0),
-            ):
+            with st.container(border=True):
                 try:
                     details = fetch_admin_experiment_details(e["id"])
                 except Exception as exc:
                     st.error(f"詳細データの取得に失敗しました: {exc}")
-                    continue
-                exp_sets = details["selection_sets"]
-                exp_votes = details["votes"]
-                exp_cands = details["candidates"]
-                logs = details["logs"]
+                else:
+                    exp_sets = details["selection_sets"]
+                    exp_votes = details["votes"]
+                    exp_cands = details["candidates"]
+                    logs = details["logs"]
 
-                st.markdown("**参加者用リンクパラメータ**（アプリURLの末尾に付けて案内）")
-                st.code(f"?token={e.get('participant_token', '')}")
+                    st.markdown("**参加者用リンクパラメータ**（アプリURLの末尾に付けて案内）")
+                    st.code(f"?token={e.get('participant_token', '')}")
 
-                b1, b2 = st.columns(2)
-                with b1:
-                    next_active = not e.get("token_active", False)
-                    if st.button(
-                        "リンクを失効する" if e.get("token_active") else "リンクを再有効化する",
-                        key=f"act_{e['id']}",
-                        use_container_width=True,
-                    ):
-                        try:
-                            sb.table("experiments").update({"token_active": next_active, "updated_at": now_iso()}).eq(
-                                "id", e["id"]
-                            ).execute()
-                        except Exception as exc:
-                            st.error(f"リンク状態の更新に失敗しました: {exc}")
-                        else:
-                            clear_admin_cache()
-                            st.rerun()
-                with b2:
-                    if e.get("status") == "error":
-                        if st.button("エラーから非同期再実行", key=f"retry_{e['id']}", use_container_width=True):
-                            job = resolve_retry_job_type(e, exp_sets, exp_votes)
-                            next_status = "generating" if job == "generate_initial" else "updating"
+                    b1, b2 = st.columns(2)
+                    with b1:
+                        next_active = not e.get("token_active", False)
+                        if st.button(
+                            "リンクを失効する" if e.get("token_active") else "リンクを再有効化する",
+                            key=f"act_{e['id']}",
+                            use_container_width=True,
+                        ):
                             try:
-                                sb.table("experiments").update(
-                                    {"status": next_status, "updated_at": now_iso()}
-                                ).eq("id", e["id"]).execute()
-                                trigger_github_worker(e["id"], job)
+                                sb.table("experiments").update({"token_active": next_active, "updated_at": now_iso()}).eq(
+                                    "id", e["id"]
+                                ).execute()
                             except Exception as exc:
-                                record_dispatch_failure(sb, e, job, exc)
-                                clear_admin_cache()
-                                st.error(f"再実行のリクエストに失敗しました: {exc}")
+                                st.error(f"リンク状態の更新に失敗しました: {exc}")
                             else:
                                 clear_admin_cache()
                                 st.rerun()
+                    with b2:
+                        if e.get("status") == "error":
+                            if st.button("エラーから非同期再実行", key=f"retry_{e['id']}", use_container_width=True):
+                                job = resolve_retry_job_type(e, exp_sets, exp_votes)
+                                next_status = "generating" if job == "generate_initial" else "updating"
+                                try:
+                                    sb.table("experiments").update(
+                                        {"status": next_status, "updated_at": now_iso()}
+                                    ).eq("id", e["id"]).execute()
+                                    trigger_github_worker(e["id"], job)
+                                except Exception as exc:
+                                    record_dispatch_failure(sb, e, job, exc)
+                                    clear_admin_cache()
+                                    st.error(f"再実行のリクエストに失敗しました: {exc}")
+                                else:
+                                    clear_admin_cache()
+                                    st.rerun()
 
-                if logs:
-                    st.caption("直近の非同期実行ログ")
-                    st.dataframe(logs, use_container_width=True)
+                    if logs:
+                        st.caption("直近の非同期実行ログ")
+                        st.dataframe(logs, use_container_width=True)
 
-                rows, diff_pt = compute_final_summary(
-                    sb, e, selection_sets=exp_sets, candidates=exp_cands, votes=exp_votes
-                )
-                if rows:
-                    st.markdown("**最終評価 集計（B固定 vs D毎回見直し）**")
-                    st.dataframe(rows, use_container_width=True)
-                    if diff_pt is not None:
-                        st.metric("採用率差（D − B）", f"{diff_pt:+.1f} pt")
+                    rows, diff_pt = compute_final_summary(
+                        sb, e, selection_sets=exp_sets, candidates=exp_cands, votes=exp_votes
+                    )
+                    if rows:
+                        st.markdown("**最終評価 集計（B固定 vs D毎回見直し）**")
+                        st.dataframe(rows, use_container_width=True)
+                        if diff_pt is not None:
+                            st.metric("採用率差（D − B）", f"{diff_pt:+.1f} pt")
 
-                d1, d2, d3 = st.columns(3)
-                with d1:
-                    st.download_button(
-                        "manifest.json",
-                        data=json.dumps(e, ensure_ascii=False, indent=2, default=str),
-                        file_name=f"manifest_{safe_id}.json",
-                        mime="application/json",
-                        key=f"dl_m_{e['id']}",
-                        use_container_width=True,
-                    )
-                with d2:
-                    st.download_button(
-                        "summary.csv",
-                        data=build_summary_csv(e, rows),
-                        file_name=f"summary_{safe_id}.csv",
-                        mime="text/csv",
-                        key=f"dl_s_{e['id']}",
-                        disabled=not bool(rows),
-                        use_container_width=True,
-                    )
-                with d3:
-                    trial_payload = {
-                        "experiment": e,
-                        "policies": details["policies"],
-                        "candidates": exp_cands,
-                        "selection_sets": exp_sets,
-                        "votes": exp_votes,
-                    }
-                    st.download_button(
-                        f"trial_{safe_id}.json",
-                        data=json.dumps(trial_payload, ensure_ascii=False, indent=2, default=str),
-                        file_name=f"trial_{safe_id}.json",
-                        mime="application/json",
-                        key=f"dl_t_{e['id']}",
-                        use_container_width=True,
-                    )
+                    d1, d2, d3 = st.columns(3)
+                    with d1:
+                        st.download_button(
+                            "manifest.json",
+                            data=json.dumps(e, ensure_ascii=False, indent=2, default=str),
+                            file_name=f"manifest_{safe_id}.json",
+                            mime="application/json",
+                            key=f"dl_m_{e['id']}",
+                            use_container_width=True,
+                        )
+                    with d2:
+                        st.download_button(
+                            "summary.csv",
+                            data=build_summary_csv(e, rows),
+                            file_name=f"summary_{safe_id}.csv",
+                            mime="text/csv",
+                            key=f"dl_s_{e['id']}",
+                            disabled=not bool(rows),
+                            use_container_width=True,
+                        )
+                    with d3:
+                        trial_payload = {
+                            "experiment": e,
+                            "policies": details["policies"],
+                            "candidates": exp_cands,
+                            "selection_sets": exp_sets,
+                            "votes": exp_votes,
+                        }
+                        st.download_button(
+                            f"trial_{safe_id}.json",
+                            data=json.dumps(trial_payload, ensure_ascii=False, indent=2, default=str),
+                            file_name=f"trial_{safe_id}.json",
+                            mime="application/json",
+                            key=f"dl_t_{e['id']}",
+                            use_container_width=True,
+                        )
 
     with tab2:
         provider = st.selectbox("LLMプロバイダー", list(MODEL_CHOICES.keys()))
@@ -1273,7 +1016,8 @@ def render_admin() -> None:
             c1, c2 = st.columns(2)
             with c1:
                 anon_id = st.text_input("協力者の匿名ID", value="P-01")
-                review_kigo = st.text_input("見直し用の兼題（カンマ区切り3題）", value="初霜,冬夕焼,寒椿")
+                review_kigo = st.text_input("見直し用の兼題（カンマ区切り）", value="初霜,冬夕焼,寒椿")
+                st.caption("見直しの兼題数に最終評価2組を加えた回数で実施します。")
                 seed = st.number_input("乱数シード", value=42, min_value=0, max_value=2147483647, step=1)
             with c2:
                 model_id = st.selectbox("モデルID", MODEL_CHOICES[provider])
