@@ -32,11 +32,16 @@ MODEL_CHOICES = {
     "Anthropic": ["claude-sonnet-4-6", "claude-haiku-4-5-20251001", "claude-opus-4-8"],
 }
 
-CUSTOM_CSS = "<style>" + Path(__file__).with_name("layout.css").read_text(encoding="utf-8") + "</style>"
+ROOT = Path(__file__).resolve().parent
+TOKENS = json.loads((ROOT / "tokens.json").read_text(encoding="utf-8"))
 
 
 def inject_css() -> None:
-    st.markdown(CUSTOM_CSS, unsafe_allow_html=True)
+    variables = "".join(f"--{name}:{value};" for name, value in TOKENS["css"].items())
+    css = (ROOT / "layout.css").read_text(encoding="utf-8")
+    for name, value in TOKENS["breakpoints"].items():
+        css = css.replace(f"@{name}", f"{value}px")
+    st.markdown(f"<style>:root{{{variables}}}{css}</style>", unsafe_allow_html=True)
 
 
 @st.cache_resource
@@ -348,12 +353,12 @@ def render_preparing_status_fragment(exp_id: str, status: str) -> None:
 
     st.markdown(
         f"""
-        <div class="issa-card" style="text-align:center;padding:32px 24px;">
-          <span class="issa-progress-pill" style="background:#fef3c7;color:#92400e;border-color:#fde68a;">
+        <div class="issa-card issa-center">
+          <span class="issa-progress-pill issa-wait">
             <span class="issa-pulse-dot"></span>{pill_text}
           </span>
-          <h2 style="font-size:1.2rem;margin:16px 0 8px 0;">{heading}</h2>
-          <p style="font-size:0.9rem;color:#5f666f;line-height:1.75;max-width:460px;margin:0 auto;">
+          <h2>{heading}</h2>
+          <p>
             現在、裏側で候補句を準備しています（通常1〜3分程度）。準備が完了すると自動的に次の選句画面へ切り替わります。このままお待ちいただくか、後日同じリンクから再開してください。
           </p>
         </div>
@@ -394,8 +399,8 @@ def render_voting_fragment(
             st.markdown(
                 f"""
                 <div class="issa-card">
-                  <h3 style="margin:0 0 6px 0;font-size:1.05rem;">提出内容の確認（兼題：{kigo_escaped}）</h3>
-                  <p style="margin:0;font-size:0.86rem;color:#5f666f;">
+                  <h3>提出内容の確認（兼題：{kigo_escaped}）</h3>
+                  <p>
                     以下の内容で確定します。確定後はこの回の選句内容を変更できません。
                   </p>
                 </div>
@@ -526,7 +531,7 @@ def render_voting_fragment(
             <span class="issa-kigo-tag">兼題</span>
             <span class="issa-kigo-word">{kigo_escaped}</span>
           </div>
-          <p style="margin:6px 0 0 0;font-size:0.84rem;color:#4b525a;">
+          <p>
             全{len(order_ids)}句から最も良い句を<strong>「特選」1句</strong>、次に良い句を<strong>「並選」4句</strong>お選びください。（{saved_note}）
           </p>
         </div>
@@ -550,7 +555,7 @@ def render_voting_fragment(
     slots = ["special" if t_count else ""] + ["regular"] * n_count + [""] * (4 - n_count)
     slot_html = "".join(f'<span class="{kind}"></span>' for kind in slots)
     with st.container(key="ballot"):
-        feed, review = st.columns([1.8, 1], gap="medium")
+        feed, review = st.columns([float(TOKENS["css"]["ratio"]), 1], gap="medium")
         with feed, st.container(key="feed"):
             show_selected_only = st.toggle("選択中の句だけを表示", value=False, key=f"show_selected_{ss['id']}")
             shown_count = 0
@@ -569,7 +574,7 @@ def render_voting_fragment(
                 haiku_escaped = html.escape(cand_map.get(cid, ""))
 
                 with st.container(key=f"poem-{idx}"):
-                    st.markdown(
+                    st.html(
                         f"""
                         <div class="haiku-card {card_cls}">
                           <span class="haiku-num">{idx:02d}</span>
@@ -577,7 +582,6 @@ def render_voting_fragment(
                           <span class="haiku-body">{haiku_escaped}</span>
                         </div>
                         """,
-                        unsafe_allow_html=True,
                     )
                     b_t, b_n = st.columns(2)
                     with b_t:
@@ -711,8 +715,8 @@ def render_participant(token: str) -> None:
         st.markdown(
             f"""
             <div class="issa-card">
-              <h3 style="margin-top:0;font-size:1.05rem;">研究の目的とお願いすること</h3>
-              <p style="font-size:0.9rem;line-height:1.75;color:#3a4048;">
+              <h3>研究の目的とお願いすること</h3>
+              <p>
                 本実験では、あなたの選句をもとにAIの作句方針を見直すことで、新しい兼題でもあなたが採りたいと感じる句が増えるかを検証します。
               </p>
               <div class="issa-grid-3">
@@ -765,12 +769,12 @@ def render_participant(token: str) -> None:
         render_participant_header("選句完了", completed_sets, total_sets)
         st.markdown(
             f"""
-            <div class="issa-card" style="text-align:center;padding:36px 24px;">
-              <span class="issa-progress-pill" style="background:#ecfdf5;color:#065f46;border-color:#a7f3d0;">
+            <div class="issa-card issa-center">
+              <span class="issa-progress-pill issa-done">
                 全{total_sets}組の選句が完了しました
               </span>
-              <h2 style="font-size:1.25rem;margin:16px 0 8px 0;">ご協力ありがとうございました</h2>
-              <p style="font-size:0.9rem;color:#5f666f;line-height:1.75;">
+              <h2>ご協力ありがとうございました</h2>
+              <p>
                 すべての選句を記録しました。このページを閉じていただいて問題ありません。
               </p>
             </div>
@@ -900,9 +904,9 @@ def render_admin() -> None:
         f"""
         <div class="admin-kpi-grid">
           <div class="admin-kpi"><p class="admin-kpi-label">全試行</p><p class="admin-kpi-num">{n_total}</p></div>
-          <div class="admin-kpi"><p class="admin-kpi-label">回答待ち</p><p class="admin-kpi-num" style="color:#2c5282;">{n_wait}</p></div>
-          <div class="admin-kpi"><p class="admin-kpi-label">非同期処理中</p><p class="admin-kpi-num" style="color:#b45309;">{n_busy}</p></div>
-          <div class="admin-kpi"><p class="admin-kpi-label">完了</p><p class="admin-kpi-num" style="color:#3d5a4c;">{n_done}</p></div>
+          <div class="admin-kpi"><p class="admin-kpi-label">回答待ち</p><p class="admin-kpi-num">{n_wait}</p></div>
+          <div class="admin-kpi"><p class="admin-kpi-label">非同期処理中</p><p class="admin-kpi-num">{n_busy}</p></div>
+          <div class="admin-kpi"><p class="admin-kpi-label">完了</p><p class="admin-kpi-num">{n_done}</p></div>
         </div>
         """,
         unsafe_allow_html=True,
@@ -986,14 +990,14 @@ def render_admin() -> None:
 
                     if logs:
                         st.caption("直近の非同期実行ログ")
-                        st.dataframe(logs, use_container_width=True)
+                        st.dataframe(logs, width="stretch", hide_index=True)
 
                     rows, diff_pt = compute_final_summary(
                         sb, e, selection_sets=exp_sets, candidates=exp_cands, votes=exp_votes
                     )
                     if rows:
                         st.markdown("**最終評価 集計（B固定 vs D毎回見直し）**")
-                        st.dataframe(rows, use_container_width=True)
+                        st.dataframe(rows, width="stretch", hide_index=True)
                         if diff_pt is not None:
                             st.metric("採用率差（D − B）", f"{diff_pt:+.1f} pt")
 
@@ -1105,22 +1109,23 @@ def render_admin() -> None:
                             )
 
 
-inject_css()
-params = st.query_params
-if "token" in params:
-    render_participant(str(params["token"]))
-elif params.get("admin") == "1":
-    render_admin()
-else:
-    st.markdown(
-        """
-        <div class="issa-card" style="text-align:center;padding:36px 24px;margin-top:24px;">
-          <p class="issa-subtitle">AI一茶くん 人間選句アプリ</p>
-          <h2 style="margin:6px 0 10px 0;font-size:1.25rem;">専用リンクからアクセスしてください</h2>
-          <p style="font-size:0.9rem;color:#5f666f;">
-            研究担当者から案内された URL（末尾に <code>?token=...</code> が付いたリンク）を開くと選句画面が表示されます。
-          </p>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
+if __name__ == "__main__":
+    inject_css()
+    params = st.query_params
+    if "token" in params:
+        render_participant(str(params["token"]))
+    elif params.get("admin") == "1":
+        render_admin()
+    else:
+        st.markdown(
+            """
+            <div class="issa-card issa-center">
+              <p class="issa-subtitle">AI一茶くん 人間選句アプリ</p>
+              <h2>専用リンクからアクセスしてください</h2>
+              <p>
+                研究担当者から案内された URL（末尾に <code>?token=...</code> が付いたリンク）を開くと選句画面が表示されます。
+              </p>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )

@@ -1,0 +1,6 @@
+interface:
+  display_name: "AI一茶くん UI"
+  short_description: "選句と実験管理の画面を設計し、3種類の幅で撮影・検証する"
+  default_prompt: "$issa-ui でAI一茶くんの画面を変更し、3幅で確認してください。"
+policy:
+  allow_implicit_invocation: true
