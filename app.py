@@ -531,9 +531,10 @@ def render_voting_fragment(
             <span class="issa-kigo-tag">兼題</span>
             <span class="issa-kigo-word">{kigo_escaped}</span>
           </div>
-          <p>
-            全{len(order_ids)}句から最も良い句を<strong>「特選」1句</strong>、次に良い句を<strong>「並選」4句</strong>お選びください。（{saved_note}）
-          </p>
+          <div class="ballot-instructions">
+            全{len(order_ids)}句から、最も良い句を<strong>特選1句</strong>、次に良い句を<strong>並選4句</strong>お選びください。
+            <span>{saved_note}</span>
+          </div>
         </div>
         """,
         unsafe_allow_html=True,
@@ -544,7 +545,9 @@ def render_voting_fragment(
     ready = t_count == 1 and n_count == 4
     event = st.session_state.pop("selection_event", "")
     sound = Path(__file__).with_name("selection_sound.html").read_text(encoding="utf-8")
-    st.html(sound.replace("__EVENT__", event), unsafe_allow_javascript=True)
+    with st.container(key="ballot-tools", horizontal=True, vertical_alignment="center", horizontal_alignment="distribute"):
+        show_selected_only = st.toggle("選択中の句のみ", value=False, key=f"show_selected_{ss['id']}", width="content")
+        st.html(sound.replace("__EVENT__", event), unsafe_allow_javascript=True, width="content")
 
     remaining = []
     if not t_count:
@@ -557,7 +560,6 @@ def render_voting_fragment(
     with st.container(key="ballot"):
         feed, review = st.columns([float(TOKENS["css"]["ratio"]), 1], gap="medium")
         with feed, st.container(key="feed"):
-            show_selected_only = st.toggle("選択中の句だけを表示", value=False, key=f"show_selected_{ss['id']}")
             shown_count = 0
 
             for idx, cid in enumerate(order_ids, start=1):
@@ -568,9 +570,6 @@ def render_voting_fragment(
                 shown_count += 1
 
                 card_cls = "is-tokusen" if is_tokusen else ("is-namisen" if is_namisen else "")
-                badge_cls = "badge-tokusen" if is_tokusen else ("badge-namisen" if is_namisen else "badge-none")
-                badge_txt = "特選" if is_tokusen else ("並選" if is_namisen else "")
-                badge = f'<span class="haiku-badge {badge_cls}">{badge_txt}</span>' if badge_txt else ""
                 haiku_escaped = html.escape(cand_map.get(cid, ""))
 
                 with st.container(key=f"poem-{idx}"):
@@ -578,7 +577,6 @@ def render_voting_fragment(
                         f"""
                         <div class="haiku-card {card_cls}">
                           <span class="haiku-num">{idx:02d}</span>
-                          {badge}
                           <span class="haiku-body">{haiku_escaped}</span>
                         </div>
                         """,
@@ -586,7 +584,7 @@ def render_voting_fragment(
                     b_t, b_n = st.columns(2)
                     with b_t:
                         st.button(
-                            "特選を解除" if is_tokusen else "特選にする",
+                            "✓ 特選を解除" if is_tokusen else "特選にする",
                             key=f"t_{ss['id']}_{idx}_{cid}",
                             on_click=_toggle_tokusen,
                             args=(cid,),
@@ -594,7 +592,7 @@ def render_voting_fragment(
                         )
                     with b_n:
                         st.button(
-                            "並選を解除" if is_namisen else "並選にする",
+                            "✓ 並選を解除" if is_namisen else "並選にする",
                             key=f"n_{ss['id']}_{idx}_{cid}",
                             on_click=_toggle_namisen,
                             args=(cid,),
@@ -602,7 +600,7 @@ def render_voting_fragment(
                         )
 
             if show_selected_only and shown_count == 0:
-                st.info("まだ選択中の句がありません。「選択中の句だけを表示」をオフにして句をお選びください。")
+                st.info("まだ選択中の句がありません。「選択中の句のみ」をオフにして句をお選びください。")
 
         with review, st.container(key="review"):
             def picked(ids: list[str]) -> str:
