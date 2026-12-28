@@ -44,10 +44,8 @@
 }
 .block-container button:focus-visible {outline:var(--ring) solid var(--accent);outline-offset:var(--s4)}
 .st-key-feed [class*="st-key-poem-"] {
-  border:var(--line) solid var(--border); border-radius:var(--radius); padding:var(--s12) var(--s16); gap:var(--s8); background:var(--surface);
+  border-top:var(--line) solid var(--border);padding:var(--s16) 0;gap:var(--s8);
 }
-.st-key-feed [class*="st-key-poem-"]:has(.is-tokusen) {border-color:var(--tokusen);background:var(--tokusen-bg)}
-.st-key-feed [class*="st-key-poem-"]:has(.is-namisen) {border-color:var(--namisen);background:var(--namisen-bg)}
 .st-key-feed [data-testid="stHorizontalBlock"] {flex-wrap:nowrap;gap:var(--s8)}
 .st-key-feed [data-testid="stColumn"] {min-width:0!important;flex:1 1 0!important;width:auto!important}
 .picked {line-height:var(--leading);padding:var(--s8) 0;overflow-wrap:anywhere}
@@ -100,7 +98,6 @@
 @media (prefers-reduced-motion:no-preference) {
   .st-key-feed button {transition:transform var(--fast) ease-out,background-color var(--fast)}
   .st-key-feed button:active {transform:scale(.97)}
-  .st-key-feed [class*="st-key-poem-"] {transition:background-color var(--fade),border-color var(--fade)}
 }
 
 .block-container, .block-container :is(p,button,input) {font-family:var(--ui);line-height:var(--leading)}
@@ -138,6 +135,15 @@
 .st-key-review .pick-section:has(.badge-namisen) {margin-bottom:var(--s16)}
 
 /* Participant ballot only. Keep the shared header unchanged on other steps. */
+.stApp:has(.st-key-ballot) {
+  background:var(--surface);
+  --border:color-mix(in srgb, var(--ink) 16%, var(--surface));
+  --track:var(--border);
+}
+.stApp:has(.st-key-ballot) [data-testid="stHeader"] {background:var(--surface)}
+.block-container:has(.st-key-ballot) .issa-kigo-tag {
+  background:transparent;color:var(--muted);padding:0;
+}
 .block-container:has(.st-key-ballot) .issa-header {
   background:transparent;padding:0;gap:var(--s8);border-radius:0;
 }
@@ -146,15 +152,16 @@
 }
 .block-container:has(.st-key-ballot) .issa-kigo-banner {
   display:flex;align-items:center;flex-wrap:wrap;gap:var(--s8) var(--s24);
-  padding:var(--s12) var(--s16);border-radius:var(--radius);margin:0;
+  background:transparent;padding:0 0 var(--s16);margin:0;
+  border-radius:0;border-bottom:var(--line) solid var(--border);
 }
 .ballot-instructions {font-size:var(--small);line-height:var(--leading);flex:1 1 var(--reading)}
 .ballot-instructions span {display:block;color:var(--muted)}
 .st-key-ballot-tools {gap:var(--s8)}
 .st-key-ballot-tools label {min-height:var(--target);padding-block:var(--s12)}
-.st-key-ballot-tools #issa-sound {background:transparent;border:0;padding-inline:var(--s8)}
+.st-key-ballot-tools #issa-sound {color:var(--ink);background:transparent;border:0;padding-inline:var(--s8)}
 .st-key-ballot-tools #issa-sound[aria-pressed=true] {background:var(--accent);color:var(--surface)}
-.st-key-feed {container-type:inline-size}
+.st-key-feed {container-type:inline-size;gap:0}
 .st-key-feed .haiku-card {display:grid;grid-template-columns:auto minmax(0,1fr);background:transparent;align-items:baseline;padding:0;gap:var(--s12)}
 .st-key-feed .haiku-card > .haiku-num {align-self:baseline}
 .st-key-feed .stButton button {background:var(--surface);color:var(--ink);border-color:var(--border)}
@@ -166,13 +173,13 @@
 .st-key-feed [class*="st-key-poem-"]:has(.is-namisen) [data-testid="stColumn"]:last-child button {
   background:var(--namisen);border-color:var(--namisen);color:var(--surface)
 }
-.st-key-review {background:var(--surface);padding:var(--s16);border-radius:var(--radius)}
+.st-key-review {padding-top:var(--s16);border-top:var(--line) solid var(--border)}
 .st-key-review .pick-section {margin-top:var(--s16);padding:var(--s12) 0 0;border-top:var(--line) solid var(--border);border-radius:0}
 .st-key-review .picked {display:flex;align-items:baseline;font-size:var(--verse-sm);padding-bottom:0}
 .st-key-review .picked:not(:has(.haiku-num)) {font:var(--small)/var(--leading) var(--ui);color:var(--muted)}
 .st-key-review .selection-heading {margin:0;font-size:var(--verse);font-weight:700}
 .st-key-review .issa-sticky-inner a {margin-left:var(--s8)}
-.st-key-review button:disabled {opacity:1;background:var(--header);border-color:transparent;color:var(--muted)}
+.st-key-review button:disabled {opacity:1;background:color-mix(in srgb, var(--ink) 7%, var(--surface));border-color:transparent;color:var(--muted)}
 .st-key-ballot button:focus-visible,.st-key-ballot-tools #issa-sound:focus-visible,
 .st-key-review a:focus-visible {outline:var(--ring) solid var(--accent);outline-offset:var(--line)}
 /* Leave room for the verse and two equal actions even when the sidebar is open. */
@@ -186,7 +193,6 @@
 }
 @media(width < @compact) {
   .block-container:has(.st-key-ballot) .issa-header .issa-title {font-size:var(--verse-sm)}
-  .st-key-feed [class*="st-key-poem-"] {padding:var(--s12)}
   .st-key-feed .haiku-card {gap:var(--s8)}
   .st-key-feed button p,.st-key-ballot-tools label p {font-size:var(--small)}
 }
