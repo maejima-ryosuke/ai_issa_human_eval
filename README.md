@@ -1,25 +1,19 @@
-# AI一茶くん
+# AI一茶くん 人間選句アプリ
 
-HarmoLab/haiku_loop をもとにした人間選句アプリと、AI選者を用いた反復実験を管理します。
+Streamlit の選句画面と非同期ワーカーを管理します。AI選者による長期実験は研究室の haiku_loop で実行します。
 
-## 最初に読む資料
-
-- [コードの配置と依存関係](docs/architecture.md)
-- 実測値を含む実験計画とゼミでの指摘の確認表は、研究用PCの `docs/` 内でローカル管理します。
-- [模擬実験・予算管理・再開手順](docs/WINTER_STUDY.md) と [旧試行](docs/LONG_RUN.md)
+[コードの配置と共通ファイルの更新手順](docs/architecture.md)
 
 ## ローカルでの確認
 
-Python 3.11 の環境でリポジトリ直下から実行します。
+Python 3.11 で以下のオフラインテストを実行します。
 
 ```powershell
 py -3.11 -m pip install -r requirements.txt
 py -3.11 -B -m unittest discover -s tests
-py -3.11 -B -m tools.winter_study
-py -3.11 -B -m tools.audit_winter long_runs/winter_mock_v3
 ```
 
-上記は模擬実験です。APIキーは不要です。460ドルの予算制御は年末年始の実験CLIに適用します。人間選句アプリのAPI利用は別管理です。
+アプリのAPI利用は研究用CLIの予算制御とは別管理です。
 
 ## 人間選句アプリのデプロイ手順
 

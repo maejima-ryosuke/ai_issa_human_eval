@@ -1,0 +1,43 @@
+name: Propose reviewed shared files
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '27 */6 * * *'
+permissions:
+  contents: write
+  pull-requests: write
+concurrency: shared-release
+jobs:
+  propose:
+    if: github.ref == 'refs/heads/main' && github.repository == 'maejima-ryosuke/ai_issa_human_eval'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - id: sync
+        env:
+          GH_TOKEN: ${{ secrets.HAIKU_LOOP_READ_TOKEN }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then echo "Research sync not configured"; exit 0; fi
+          python3 -I tools/sync_shared.py
+      - if: steps.sync.outputs.branch != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ steps.sync.outputs.branch }}
+        run: |
+          set -eu
+          existing=$(gh pr list --base main --head "$BRANCH" --state all --json number --jq length)
+          if [ "$existing" != 0 ]; then exit 0; fi
+          git switch -c "$BRANCH"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -u -- issa/application issa/domain prompts shared.lock.json
+          git diff --cached --check
+          git commit -qm "Sync reviewed generation rules and prompts"
+          remote=$(git ls-remote origin "refs/heads/$BRANCH")
+          if [ -z "$remote" ]; then
+            git push origin "HEAD:refs/heads/$BRANCH"
+          else
+            git fetch origin "refs/heads/$BRANCH"
+            git diff --quiet HEAD FETCH_HEAD
+          fi
+          gh pr create --head "$BRANCH" --base main --title "共通の作句ルールとプロンプトを同期" --body "公開対象の差分と人間選句の模擬テストを確認してからマージしてください。"

@@ -1,6 +1,0 @@
-# Optional historical reports and token analysis
--r requirements.txt
-matplotlib
-scipy
-openpyxl
-tiktoken

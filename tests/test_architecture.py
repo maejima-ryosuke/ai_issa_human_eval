@@ -11,8 +11,6 @@ ALLOWED = {
     "domain": {"domain"},
     "application": {"domain", "application"},
     "adapters": {"domain", "application", "adapters"},
-    "experiments": {"domain", "application", "adapters", "experiments"},
-    "legacy": {"domain", "application", "adapters", "legacy"},
 }
 
 

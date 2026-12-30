@@ -1,33 +1,20 @@
-# 変更箇所の探し方
+# 人間選句アプリと研究コードの境界
 
-| 変えたいこと | 最初に見るファイル |
-|---|---|
-| 何回、何セット、どの条件で実験するか | [study.py](../issa/domain/study.py) の PLAN と ARMS |
-| 初期方針の生成、主評価A、試行の再開 | [trials.py](../issa/experiments/trials.py) |
-| 通常選句、各条件で渡す情報、更新対象 | [study_protocol.py](../issa/application/study_protocol.py) |
-| 重複や時系列の集計 | [metrics.py](../issa/domain/metrics.py) |
-| 補足評価Bの混合と集計 | [reports.py](../issa/experiments/reports.py) |
-| 段階の進行と結果の保存 | [winter_study.py](../issa/experiments/winter_study.py) |
-| 年末年始の実験の送信前予約、精算、上限 | [experiment_budget.py](../issa/adapters/experiment_budget.py) |
-| 模擬応答、実験の応答キャッシュ | [experiment_client.py](../issa/adapters/experiment_client.py) |
-| 人間選句の非同期処理 | [selection_worker.py](../issa/adapters/selection_worker.py) |
-| 作句プロンプト | [prompt_builders.py](../issa/application/prompt_builders.py) と [テンプレート](../prompts/) |
+画面は `app.py`、起動は `worker/run_async_step.py`、Supabaseとの連携は `issa/adapters/selection_worker.py` が担当する。ワーカーのAPI接続・料金、参加者情報、実験の実行状態は共有しない。
 
-## 依存の方向
+共通処理は [shared.lock.json](../shared.lock.json) の12ファイルに限定する。研究側の `issa/application/`、`issa/domain/` の指定ファイルと `prompts/` のテンプレートが更新元。アプリは同期済みの版をローカルで読み込む。実行中の外部リポジトリ参照はない。研究専用の選句・方針更新条件は対象外なので、共通ファイルの一致だけで実験条件の一致は保証されない。
 
-実験の起動は `tools/`、人間選句の起動は `app.py` と `worker/run_async_step.py` に残す。
-研究コードから起動用スクリプトを読み込まない。
+## 管理者が初回に設定すること
 
-- `issa/domain` は標準ライブラリと同じ層だけを使う。採点、実験条件、統計を置く。
-- `issa/application` は作句と選句の手順を扱う。モデル呼び出しには [TextGenerator](../issa/application/ports.py) を使う。テンプレートの読み込みには Jinja2 を使う。
-- `issa/adapters` はLLM、SQLite、ファイル、Supabaseとの接続を扱う。人間選句のジョブ処理もここにある。
-- `issa/experiments` が各層を組み合わせて実験と監査を実行する。
-- `issa/legacy` は旧句会とグラフ・Excel出力をまとめたもの。現行実験からは参照しない。旧分析とトークン計測の追加依存は [requirements-analysis.txt](../requirements-analysis.txt) にある。旧句会の季語読み込みには別途 `data/saijiki_kigo.txt` が必要。
+1. 研究室の許可を得て、対象の非公開リポジトリだけに Contents と Pull requests の読み取り権限がある fine-grained token を作る。アプリの Actions secret `HAIKU_LOOP_READ_TOKEN` に登録する。トークンをコードやログに書かない。
+2. アプリの Settings → Actions → General で Actions によるPR作成を許可する。main への直接反映を防ぐにはブランチ保護でレビューを必須にする。
+3. このワークフローを main に統合する。6時間ごとの確認と手動実行が使える。Secret 未設定時は何も転送しない。
 
-モジュール名は小文字とアンダースコアで統一する。旧 `services.*` と `llm.*` を直接読み込む外部スクリプトは移行が必要。例として `services.haiku_generation` は `issa.application.haiku_generation`、`llm.llm_clients` は `issa.adapters.llm_clients` になった。
+## 同期の手順
 
-## 再現性と検証
+- 研究室側で公開対象のハッシュ一覧を更新し、`publish-human-app` ラベルを付ける。公開可を明示した最終コミットを別のメンバーが承認した上で main にマージする。
+- [同期処理](../tools/sync_shared.py) は最新の公開指定、承認時の版、マージ時の版を照合する。承認者は本人以外の MEMBER、OWNER、COLLABORATOR に限る。レビュー100件以上や差分の不一致は自動処理しない。対象ファイルの増減には別途アプリの許可リストのレビューが必要。
+- アプリ側に同期用のブランチとPRを作成する。**ブランチ作成時点で内容が一般公開される。** 研究室での承認前に、全対象の差分に個人情報や機密情報がないことを確認する。
+- アプリ側で差分をレビューし、`py -3.11 -B -m unittest discover -s tests` を実行する。問題がなければPRをマージする。自動マージは行わない。同じ公開指定のPRを再作成しない。
 
-[依存関係テスト](../tests/test_architecture.py) が静的な import の方向と循環を検査する。実験のコードまたはテンプレートの指紋が変わると、保存済みの実験への追記が止まる。旧結果はそのまま監査し、新規実験には別の出力先を使う。今回の模擬実験の既定値は `long_runs/winter_mock_v3`。台帳を作り直す必要はない。
-
-設計の参考にしたのは [MicrosoftのClean Architecture解説](https://learn.microsoft.com/en-us/dotnet/architecture/modern-web-apps-azure/common-web-application-architectures)、[AWSのポートとアダプターの解説](https://docs.aws.amazon.com/prescriptive-guidance/latest/hexagonal-architectures/overview.html)、[PythonのPEP 8](https://peps.python.org/pep-0008/#package-and-module-names)。ディレクトリ名と分割範囲はこの研究用に決めた。
+参考 [GitHub Actions の認証範囲](https://docs.github.com/en/actions/concepts/security/github_token)・[レビューAPI](https://docs.github.com/en/rest/pulls/reviews)・[ブランチ保護](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches)・[AWS のヘキサゴナルアーキテクチャ](https://docs.aws.amazon.com/prescriptive-guidance/latest/hexagonal-architectures/overview.html)
