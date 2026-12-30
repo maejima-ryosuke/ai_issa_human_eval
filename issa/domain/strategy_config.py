@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field
 import warnings
+from dataclasses import asdict, dataclass, field
 
 DEFAULT_POINTS = [10, 9, 8, 7, 6, 5, 4, 3, 2, 1]
 
@@ -103,9 +103,16 @@ class StrategyConfig:
         self.scoring.validate()
         self.theme.validate()
         self.evaluator.validate()
-        if self.theme.predetermined and available_theme_count is not None and self.rounds > available_theme_count:
+        if (
+            self.theme.predetermined
+            and available_theme_count is not None
+            and self.rounds > available_theme_count
+        ):
             raise ValueError("Not enough unique themes for all rounds.")
-        if self.scoring.mode == "ranking" and self.scoring.ranked_positions > self.agents * self.haiku_per_agent:
+        if (
+            self.scoring.mode == "ranking"
+            and self.scoring.ranked_positions > self.agents * self.haiku_per_agent
+        ):
             raise ValueError("ranked_positions cannot exceed total submitted haiku.")
 
     def snapshot(self) -> dict:
@@ -125,3 +132,19 @@ class StrategyConfig:
 
 
 DEFAULT_RANK_POINTS = {rank: points for rank, points in enumerate(DEFAULT_POINTS, start=1)}
+
+
+AGENT_COUNT = 10
+HAIKU_PER_AGENT = 4
+POET_IDS = [f"A{i:02d}" for i in range(1, AGENT_COUNT + 1)]
+
+
+def build_exp01_strategy_config() -> StrategyConfig:
+    return StrategyConfig(
+        agents=AGENT_COUNT,
+        haiku_per_agent=HAIKU_PER_AGENT,
+        rounds=3,
+        scoring=ScoringConfig(mode="selection", ranked_positions=5),
+        peer_visibility=PeerVisibilityConfig(ranking_table=True, strategy_table=True, haiku=True),
+        own_history_rounds=10,
+    )

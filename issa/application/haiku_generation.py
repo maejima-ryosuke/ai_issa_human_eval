@@ -4,9 +4,11 @@ import json
 import re
 from typing import Any
 
-from llm.llm_clients import BaseLLMClient
-from llm.prompt_builders import build_haiku_prompt, build_haiku_system_prompt
-
+from issa.application.ports import TextGenerator
+from issa.application.prompt_builders import (
+    build_haiku_prompt,
+    build_haiku_system_prompt,
+)
 
 HAIKU_GENERATION_TEMPERATURE = 0.8
 HAIKU_GENERATION_MAX_ATTEMPTS = 3
@@ -24,7 +26,7 @@ def _parse_json_haiku(text: str) -> list[str]:
     decoder = json.JSONDecoder()
     for match in re.finditer(r"[\[{]", text):
         try:
-            value, _ = decoder.raw_decode(text[match.start():])
+            value, _ = decoder.raw_decode(text[match.start() :])
         except json.JSONDecodeError:
             continue
         if isinstance(value, dict):
@@ -37,10 +39,10 @@ def _parse_json_haiku(text: str) -> list[str]:
     return []
 
 
-def parse_haiku(text: str) -> list[str]:
+def parse_haiku(text: str, *, allow_duplicates: bool = False) -> list[str]:
     json_lines = _parse_json_haiku(text)
     if json_lines:
-        return list(dict.fromkeys(json_lines))[:10]
+        return (json_lines if allow_duplicates else list(dict.fromkeys(json_lines)))[:10]
 
     lines: list[str] = []
     for raw_line in text.splitlines():
@@ -52,6 +54,8 @@ def parse_haiku(text: str) -> list[str]:
         if parsed := _valid_haiku(line):
             lines.append(parsed)
 
+    if allow_duplicates:
+        return lines[:10]
     unique_lines: list[str] = []
     for line in lines:
         if line not in unique_lines:
@@ -60,12 +64,13 @@ def parse_haiku(text: str) -> list[str]:
 
 
 def generate_haiku(
-    client: BaseLLMClient,
+    client: TextGenerator,
     strategy: str | None = None,
     count: int = 10,
     agent_id: int | None = None,
     operation: str = "generate_haiku",
     theme: str | None = None,
+    allow_duplicates: bool = False,
 ) -> list[str]:
     base_prompt = build_haiku_prompt(strategy, count=count, agent_id=agent_id, theme=theme)
     output_text = ""
@@ -84,7 +89,7 @@ def generate_haiku(
             temperature=HAIKU_GENERATION_TEMPERATURE,
             max_output_tokens=HAIKU_GENERATION_MAX_OUTPUT_TOKENS,
         )
-        parsed = parse_haiku(output_text)[:count]
+        parsed = parse_haiku(output_text, allow_duplicates=allow_duplicates)[:count]
         if len(parsed) == count:
             return parsed
 

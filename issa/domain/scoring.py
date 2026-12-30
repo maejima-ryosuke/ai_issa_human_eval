@@ -4,7 +4,7 @@ from math import sqrt
 from statistics import mean
 from typing import Any
 
-from services.strategy_config import DEFAULT_RANK_POINTS, ScoringConfig
+from issa.domain.strategy_config import DEFAULT_RANK_POINTS, ScoringConfig
 
 
 def points_for_rank(rank: int | None, rank_points: dict[int, int] | list[int] | None = None) -> int:
@@ -19,7 +19,9 @@ def points_for_rank(rank: int | None, rank_points: dict[int, int] | list[int] | 
 def agent_round_points(record: dict[str, Any], agent_id: str | int, rank_points=None) -> int:
     wanted = normalize_agent_id(agent_id)
     return sum(
-        int(candidate["selected"]) if "selected" in candidate else points_for_rank(candidate.get("rank"), rank_points)
+        int(candidate["selected"])
+        if "selected" in candidate
+        else points_for_rank(candidate.get("rank"), rank_points)
         for candidate in record.get("candidates", [])
         if normalize_agent_id(candidate.get("agent_id")) == wanted
     )
@@ -28,19 +30,28 @@ def agent_round_points(record: dict[str, Any], agent_id: str | int, rank_points=
 def agent_round_selected_count(record: dict[str, Any], agent_id: str | int) -> int:
     wanted = normalize_agent_id(agent_id)
     return sum(
-        1 for candidate in record.get("candidates", [])
+        1
+        for candidate in record.get("candidates", [])
         if normalize_agent_id(candidate.get("agent_id")) == wanted and candidate_selected(candidate)
     )
 
 
 def candidate_selected(candidate: dict[str, Any]) -> bool:
-    return bool(candidate["selected"]) if "selected" in candidate else candidate.get("rank") is not None
+    return (
+        bool(candidate["selected"])
+        if "selected" in candidate
+        else candidate.get("rank") is not None
+    )
 
 
 def cumulative_selection_rate(records: list[dict[str, Any]], agent_id: str | int) -> float:
     wanted = normalize_agent_id(agent_id)
-    own = [candidate for record in records for candidate in record.get("candidates", [])
-           if normalize_agent_id(candidate.get("agent_id")) == wanted]
+    own = [
+        candidate
+        for record in records
+        for candidate in record.get("candidates", [])
+        if normalize_agent_id(candidate.get("agent_id")) == wanted
+    ]
     return sum(candidate_selected(candidate) for candidate in own) / len(own) if own else 0.0
 
 
@@ -58,7 +69,9 @@ def cumulative_mean(records: list[dict[str, Any]], agent_id: str | int, rank_poi
     return cumulative_points(records, agent_id, rank_points) / len(records) if records else 0.0
 
 
-def aggregate_score(records: list[dict[str, Any]], agent_id: str | int, config: ScoringConfig) -> float:
+def aggregate_score(
+    records: list[dict[str, Any]], agent_id: str | int, config: ScoringConfig
+) -> float:
     values = [agent_round_points(record, agent_id, config.points) for record in records]
     if not values:
         return 0.0
@@ -86,7 +99,9 @@ def own_rank(scores: dict[Any, float], agent_id: Any) -> int:
     return ordered.index(agent_id) + 1
 
 
-def cumulative_ranks(records: list[dict[str, Any]], agent_ids: list[str], config: ScoringConfig) -> dict[str, int]:
+def cumulative_ranks(
+    records: list[dict[str, Any]], agent_ids: list[str], config: ScoringConfig
+) -> dict[str, int]:
     scores = {agent_id: aggregate_score(records, agent_id, config) for agent_id in agent_ids}
     ordered = sorted(agent_ids, key=lambda aid: (-scores[aid], aid))
     return {agent_id: index for index, agent_id in enumerate(ordered, start=1)}

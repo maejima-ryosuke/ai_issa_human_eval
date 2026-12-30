@@ -2,3 +2,12 @@
 __pycache__/
 .streamlit/secrets.toml
 .venv/
+long_runs/
+.env
+.env.*
+!.env.example
+.ruff_cache/
+.pytest_cache/
+# Local research notes with pilot observations and private meeting links
+/docs/年末年始_A主評価_B補足評価_実験計画.md
+/docs/年末年始_実験計画レビュー.md

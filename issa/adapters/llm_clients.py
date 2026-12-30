@@ -4,8 +4,8 @@ from abc import ABC, abstractmethod
 from datetime import datetime, timezone
 from typing import Any
 
-
 OPENAI_PRICING_PER_MTOK = {
+    "gpt-6.3-astra": {"input": 8.00, "output": 40.00},
     "gpt-5.5": {"input": 5.00, "output": 30.00},
     "gpt-5.4": {"input": 2.50, "output": 15.00},
     "gpt-5.4-mini": {"input": 0.75, "output": 4.50},
@@ -74,11 +74,15 @@ class BaseLLMClient(ABC):
             "user_input": user_input,
             "max_output_tokens": max_output_tokens,
             "temperature": temperature,
-            "requested_temperature": temperature if requested_temperature is None else requested_temperature,
+            "requested_temperature": temperature
+            if requested_temperature is None
+            else requested_temperature,
         }
 
     def _estimate_cost_usd(self, input_tokens: int, output_tokens: int) -> float | None:
-        price_table = OPENAI_PRICING_PER_MTOK if self._provider == "OpenAI" else ANTHROPIC_PRICING_PER_MTOK
+        price_table = (
+            OPENAI_PRICING_PER_MTOK if self._provider == "OpenAI" else ANTHROPIC_PRICING_PER_MTOK
+        )
         pricing = price_table.get(self._model)
         if not pricing:
             return None
@@ -150,7 +154,9 @@ class AnthropicLLMClient(BaseLLMClient):
         usage = getattr(resp, "usage", None)
         input_tokens = _coerce_usage_value(getattr(usage, "input_tokens", 0))
         output_tokens = _coerce_usage_value(getattr(usage, "output_tokens", 0))
-        cache_creation_tokens = _coerce_usage_value(getattr(usage, "cache_creation_input_tokens", 0))
+        cache_creation_tokens = _coerce_usage_value(
+            getattr(usage, "cache_creation_input_tokens", 0)
+        )
         cache_read_tokens = _coerce_usage_value(getattr(usage, "cache_read_input_tokens", 0))
         total_tokens = input_tokens + output_tokens + cache_creation_tokens + cache_read_tokens
         self._store_call_info(
@@ -196,7 +202,9 @@ class AnthropicLLMClient(BaseLLMClient):
             self._record_usage(operation, started_at, resp, output_text, temperature)
             return output_text
         except Exception as exc:
-            self._store_call_info(operation=operation, started_at=started_at, temperature=temperature, error=str(exc))
+            self._store_call_info(
+                operation=operation, started_at=started_at, temperature=temperature, error=str(exc)
+            )
             raise
 
 
@@ -208,7 +216,7 @@ class OpenAILLMClient(BaseLLMClient):
         self._client = openai.OpenAI()
 
     def _temperature_for_request(self, temperature: float | None) -> float | None:
-        if self._model.startswith("gpt-5"):
+        if self._model.startswith(("gpt-5", "gpt-6")):
             return None
         return temperature
 
@@ -230,16 +238,22 @@ class OpenAILLMClient(BaseLLMClient):
         request_temperature = self._temperature_for_request(temperature)
         if request_temperature is not None:
             request["temperature"] = request_temperature
-        if self._model.startswith("gpt-5"):
+        if self._model.startswith(("gpt-5", "gpt-6")):
             request["reasoning"] = {"effort": "low"}
+        if self._model == "gpt-6.3-astra":
+            request["store"] = False
         return request
 
-    def _record_usage(self, operation: str, started_at: str, resp: Any, temperature: float | None) -> str:
+    def _record_usage(
+        self, operation: str, started_at: str, resp: Any, temperature: float | None
+    ) -> str:
         output_text = getattr(resp, "output_text", "") or ""
         usage = getattr(resp, "usage", None)
         input_tokens = _coerce_usage_value(getattr(usage, "input_tokens", 0))
         output_tokens = _coerce_usage_value(getattr(usage, "output_tokens", 0))
-        total_tokens = _coerce_usage_value(getattr(usage, "total_tokens", input_tokens + output_tokens))
+        total_tokens = _coerce_usage_value(
+            getattr(usage, "total_tokens", input_tokens + output_tokens)
+        )
         self._store_call_info(
             operation=operation,
             started_at=started_at,
@@ -282,5 +296,10 @@ class OpenAILLMClient(BaseLLMClient):
             )
             return self._record_usage(operation, started_at, resp, request_temperature).strip()
         except Exception as exc:
-            self._store_call_info(operation=operation, started_at=started_at, temperature=request_temperature, error=str(exc))
+            self._store_call_info(
+                operation=operation,
+                started_at=started_at,
+                temperature=request_temperature,
+                error=str(exc),
+            )
             raise

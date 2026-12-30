@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 import json
-from math import ceil
 import os
+from math import ceil
 from pathlib import Path
 from typing import Any
 
@@ -10,7 +10,6 @@ from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.table import Table, TableStyleInfo
-
 
 OUTPUT_FILENAME = "kukai_results.xlsx"
 HEADER_FILL = PatternFill("solid", fgColor="1F4E78")
@@ -28,11 +27,7 @@ def _read_json(path: Path) -> dict[str, Any]:
 
 def load_round_records(session_dir: str | Path) -> list[dict[str, Any]]:
     directory = Path(session_dir)
-    return [
-        _read_json(path)
-        for path in sorted(directory.glob("round_*.json"))
-        if path.is_file()
-    ]
+    return [_read_json(path) for path in sorted(directory.glob("round_*.json")) if path.is_file()]
 
 
 def _strategy_text(entry: dict[str, Any]) -> str:
@@ -52,18 +47,38 @@ def _candidates(record: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def _agent_ids(record: dict[str, Any]) -> list[str]:
-    ids = {str(entry.get("agent_id")) for entry in record.get("agent_strategies", []) or [] if entry.get("agent_id") is not None}
-    ids.update(str(item.get("agent_id")) for item in _candidates(record) if item.get("agent_id") is not None)
+    ids = {
+        str(entry.get("agent_id"))
+        for entry in record.get("agent_strategies", []) or []
+        if entry.get("agent_id") is not None
+    }
+    ids.update(
+        str(item.get("agent_id"))
+        for item in _candidates(record)
+        if item.get("agent_id") is not None
+    )
     return sorted(ids)
 
 
 def _add_table(sheet, reference: str, name: str) -> None:
     table = Table(displayName=name, ref=reference)
-    table.tableStyleInfo = TableStyleInfo(name="TableStyleMedium2", showFirstColumn=False, showLastColumn=False, showRowStripes=True, showColumnStripes=False)
+    table.tableStyleInfo = TableStyleInfo(
+        name="TableStyleMedium2",
+        showFirstColumn=False,
+        showLastColumn=False,
+        showRowStripes=True,
+        showColumnStripes=False,
+    )
     sheet.add_table(table)
 
 
-def _style_tabular_sheet(sheet, widths: dict[str, float], *, wrap_columns: set[str] | None = None, long_rows: bool = False) -> None:
+def _style_tabular_sheet(
+    sheet,
+    widths: dict[str, float],
+    *,
+    wrap_columns: set[str] | None = None,
+    long_rows: bool = False,
+) -> None:
     sheet.freeze_panes = "A2"
     sheet.sheet_view.showGridLines = False
     for cell in sheet[1]:
@@ -80,7 +95,9 @@ def _style_tabular_sheet(sheet, widths: dict[str, float], *, wrap_columns: set[s
             for column in wrap_columns:
                 text = str(sheet[f"{column}{row}"].value or "")
                 chars_per_line = max(20, int(widths.get(column, 30) * 0.7))
-                line_count = sum(max(1, ceil(len(line) / chars_per_line)) for line in text.splitlines() or [""])
+                line_count = sum(
+                    max(1, ceil(len(line) / chars_per_line)) for line in text.splitlines() or [""]
+                )
                 estimated_lines = max(estimated_lines, line_count)
             sheet.row_dimensions[row].height = min(409, max(30, estimated_lines * 15))
         for column in wrap_columns:
@@ -93,7 +110,15 @@ def _style_tabular_sheet(sheet, widths: dict[str, float], *, wrap_columns: set[s
 def _apply_rank_colors(sheet, rank_column: str, start_row: int = 2) -> None:
     for row in range(start_row, sheet.max_row + 1):
         rank = sheet[f"{rank_column}{row}"].value
-        fill = GOLD_FILL if rank == 1 else SILVER_FILL if rank == 2 else BRONZE_FILL if rank == 3 else None
+        fill = (
+            GOLD_FILL
+            if rank == 1
+            else SILVER_FILL
+            if rank == 2
+            else BRONZE_FILL
+            if rank == 3
+            else None
+        )
         if fill:
             sheet[f"{rank_column}{row}"].fill = fill
 
@@ -128,11 +153,25 @@ def export_kukai_results_excel(
         ("バージョン", manifest.get("version", "")),
         ("完了ラウンド数", len(records)),
         ("エージェント数", len(_agent_ids(records[-1]))),
-        ("1体あたり出句数", len([c for c in _candidates(records[-1]) if str(c.get("agent_id")) == _agent_ids(records[-1])[0]]) if _agent_ids(records[-1]) else 0),
+        (
+            "1体あたり出句数",
+            len(
+                [
+                    c
+                    for c in _candidates(records[-1])
+                    if str(c.get("agent_id")) == _agent_ids(records[-1])[0]
+                ]
+            )
+            if _agent_ids(records[-1])
+            else 0,
+        ),
         ("兼題seed", manifest.get("theme_seed", "")),
         ("凍結エージェント", ", ".join(manifest.get("agent_types", {}).get("frozen", []))),
         ("種戦略", manifest.get("seed_strategy", "")),
-        ("凍結戦略検証", manifest.get("frozen_strategy_verification", {}).get("all_equal_to_seed", "")),
+        (
+            "凍結戦略検証",
+            manifest.get("frozen_strategy_verification", {}).get("all_equal_to_seed", ""),
+        ),
         ("Excel生成元", str(directory.resolve())),
     ]
     overview.append(["項目", "値"])
@@ -157,19 +196,72 @@ def export_kukai_results_excel(
     _add_table(overview, f"A2:B{2 + len(metadata)}", "RunMetadata")
     _add_table(overview, f"A{theme_start}:B{theme_start + len(records)}", "ThemeSchedule")
 
-    haiku_headers = ["ラウンド", "兼題", "エージェントID", "句番号", "俳句", "提示番号", "順位", "句得点", "ラウンド得点", "累積平均", "累積順位", "候補ID", "エージェント種別", "戦略更新実行"]
+    haiku_headers = [
+        "ラウンド",
+        "兼題",
+        "エージェントID",
+        "句番号",
+        "俳句",
+        "提示番号",
+        "順位",
+        "句得点",
+        "ラウンド得点",
+        "累積平均",
+        "累積順位",
+        "候補ID",
+        "エージェント種別",
+        "戦略更新実行",
+    ]
     if selection_mode:
         haiku_headers[6:11] = ["採否", "採用フラグ", "採用句数", "平均採用句数", "累積採用率"]
     haiku_sheet.append(haiku_headers)
     for record in records:
-        for candidate in sorted(_candidates(record), key=lambda item: (str(item.get("agent_id", "")), int(item.get("haiku_index", 0)))):
-            haiku_sheet.append([
-                record.get("round"), record.get("theme", ""), candidate.get("agent_id"), candidate.get("haiku_index"),
-                candidate.get("haiku", ""), candidate.get("presentation_no"), ("採る" if candidate.get("selected") else "採らない") if selection_mode else candidate.get("rank"), candidate.get("haiku_points", 0),
-                candidate.get("round_points", 0), candidate.get("cumulative_mean", 0), candidate.get("cumulative_selection_rate") if selection_mode else candidate.get("cumulative_rank"), candidate.get("candidate_id", ""),
-                candidate.get("agent_type", ""), candidate.get("strategy_updated", ""),
-            ])
-    _style_tabular_sheet(haiku_sheet, {"A": 10, "B": 14, "C": 14, "D": 9, "E": 34, "F": 10, "G": 8, "H": 9, "I": 12, "J": 12, "K": 10, "L": 24, "M": 16, "N": 14}, wrap_columns={"E"})
+        for candidate in sorted(
+            _candidates(record),
+            key=lambda item: (str(item.get("agent_id", "")), int(item.get("haiku_index", 0))),
+        ):
+            haiku_sheet.append(
+                [
+                    record.get("round"),
+                    record.get("theme", ""),
+                    candidate.get("agent_id"),
+                    candidate.get("haiku_index"),
+                    candidate.get("haiku", ""),
+                    candidate.get("presentation_no"),
+                    ("採る" if candidate.get("selected") else "採らない")
+                    if selection_mode
+                    else candidate.get("rank"),
+                    candidate.get("haiku_points", 0),
+                    candidate.get("round_points", 0),
+                    candidate.get("cumulative_mean", 0),
+                    candidate.get("cumulative_selection_rate")
+                    if selection_mode
+                    else candidate.get("cumulative_rank"),
+                    candidate.get("candidate_id", ""),
+                    candidate.get("agent_type", ""),
+                    candidate.get("strategy_updated", ""),
+                ]
+            )
+    _style_tabular_sheet(
+        haiku_sheet,
+        {
+            "A": 10,
+            "B": 14,
+            "C": 14,
+            "D": 9,
+            "E": 34,
+            "F": 10,
+            "G": 8,
+            "H": 9,
+            "I": 12,
+            "J": 12,
+            "K": 10,
+            "L": 24,
+            "M": 16,
+            "N": 14,
+        },
+        wrap_columns={"E"},
+    )
     for cell in haiku_sheet["J"][1:]:
         cell.number_format = "0.00"
     if selection_mode:
@@ -179,22 +271,62 @@ def export_kukai_results_excel(
         _apply_rank_colors(haiku_sheet, "G")
     _add_table(haiku_sheet, f"A1:N{haiku_sheet.max_row}", "HaikuLog")
 
-    strategy_headers = ["ラウンド", "兼題", "エージェントID", "このラウンドで使用した戦略", "このラウンド後に出力した次回戦略", "ラウンド得点", "累積平均", "累積順位", "エージェント種別", "戦略更新実行"]
+    strategy_headers = [
+        "ラウンド",
+        "兼題",
+        "エージェントID",
+        "このラウンドで使用した戦略",
+        "このラウンド後に出力した次回戦略",
+        "ラウンド得点",
+        "累積平均",
+        "累積順位",
+        "エージェント種別",
+        "戦略更新実行",
+    ]
     if selection_mode:
         strategy_headers[5:8] = ["採用句数", "平均採用句数", "累積採用率"]
     strategy_sheet.append(strategy_headers)
     for record in records:
         used = _strategy_map(record, "agent_strategies")
         next_strategy = _strategy_map(record, "next_agent_strategies")
-        results = {str(item.get("agent_id")): item for item in record.get("agent_results", []) or []}
+        results = {
+            str(item.get("agent_id")): item for item in record.get("agent_results", []) or []
+        }
         for agent_id in _agent_ids(record):
             result = results.get(agent_id, {})
-            strategy_sheet.append([
-                record.get("round"), record.get("theme", ""), agent_id, used.get(agent_id, ""), next_strategy.get(agent_id, ""),
-                result.get("round_points", 0), result.get("cumulative_mean", 0), result.get("cumulative_selection_rate") if selection_mode else result.get("cumulative_rank"),
-                result.get("agent_type", ""), result.get("strategy_updated", ""),
-            ])
-    _style_tabular_sheet(strategy_sheet, {"A": 10, "B": 14, "C": 14, "D": 120, "E": 120, "F": 12, "G": 12, "H": 10, "I": 16, "J": 14}, wrap_columns={"D", "E"}, long_rows=True)
+            strategy_sheet.append(
+                [
+                    record.get("round"),
+                    record.get("theme", ""),
+                    agent_id,
+                    used.get(agent_id, ""),
+                    next_strategy.get(agent_id, ""),
+                    result.get("round_points", 0),
+                    result.get("cumulative_mean", 0),
+                    result.get("cumulative_selection_rate")
+                    if selection_mode
+                    else result.get("cumulative_rank"),
+                    result.get("agent_type", ""),
+                    result.get("strategy_updated", ""),
+                ]
+            )
+    _style_tabular_sheet(
+        strategy_sheet,
+        {
+            "A": 10,
+            "B": 14,
+            "C": 14,
+            "D": 120,
+            "E": 120,
+            "F": 12,
+            "G": 12,
+            "H": 10,
+            "I": 16,
+            "J": 14,
+        },
+        wrap_columns={"D", "E"},
+        long_rows=True,
+    )
     for cell in strategy_sheet["G"][1:]:
         cell.number_format = "0.00"
     if selection_mode:
@@ -203,17 +335,36 @@ def export_kukai_results_excel(
     _add_table(strategy_sheet, f"A1:J{strategy_sheet.max_row}", "StrategyLog")
 
     max_haiku = max(
-        len([candidate for candidate in _candidates(record) if str(candidate.get("agent_id")) == agent_id])
-        for record in records for agent_id in _agent_ids(record)
+        len(
+            [
+                candidate
+                for candidate in _candidates(record)
+                if str(candidate.get("agent_id")) == agent_id
+            ]
+        )
+        for record in records
+        for agent_id in _agent_ids(record)
     )
     mapping_headers = ["ラウンド", "兼題", "エージェントID", "使用戦略"]
     for index in range(1, max_haiku + 1):
-        mapping_headers.extend([f"俳句{index}", f"採否{index}" if selection_mode else f"順位{index}", f"採用フラグ{index}" if selection_mode else f"得点{index}"])
-    mapping_headers.extend(["採用句数", "平均採用句数", "累積採用率", "エージェント種別", "戦略更新実行"] if selection_mode else ["ラウンド得点", "累積平均", "累積順位", "エージェント種別", "戦略更新実行"])
+        mapping_headers.extend(
+            [
+                f"俳句{index}",
+                f"採否{index}" if selection_mode else f"順位{index}",
+                f"採用フラグ{index}" if selection_mode else f"得点{index}",
+            ]
+        )
+    mapping_headers.extend(
+        ["採用句数", "平均採用句数", "累積採用率", "エージェント種別", "戦略更新実行"]
+        if selection_mode
+        else ["ラウンド得点", "累積平均", "累積順位", "エージェント種別", "戦略更新実行"]
+    )
     mapping_sheet.append(mapping_headers)
     for record in records:
         used = _strategy_map(record, "agent_strategies")
-        results = {str(item.get("agent_id")): item for item in record.get("agent_results", []) or []}
+        results = {
+            str(item.get("agent_id")): item for item in record.get("agent_results", []) or []
+        }
         by_agent = {agent_id: [] for agent_id in _agent_ids(record)}
         for candidate in _candidates(record):
             by_agent.setdefault(str(candidate.get("agent_id")), []).append(candidate)
@@ -222,14 +373,31 @@ def export_kukai_results_excel(
             slots: list[Any] = []
             for index in range(max_haiku):
                 candidate = own[index] if index < len(own) else {}
-                outcome = ("採る" if candidate["selected"] else "採らない") if selection_mode and candidate else candidate.get("rank")
-                slots.extend([candidate.get("haiku", ""), outcome, candidate.get("haiku_points", 0)])
+                outcome = (
+                    ("採る" if candidate["selected"] else "採らない")
+                    if selection_mode and candidate
+                    else candidate.get("rank")
+                )
+                slots.extend(
+                    [candidate.get("haiku", ""), outcome, candidate.get("haiku_points", 0)]
+                )
             result = results.get(agent_id, {})
-            mapping_sheet.append([
-                record.get("round"), record.get("theme", ""), agent_id, used.get(agent_id, ""), *slots,
-                result.get("round_points", 0), result.get("cumulative_mean", 0), result.get("cumulative_selection_rate") if selection_mode else result.get("cumulative_rank"),
-                result.get("agent_type", ""), result.get("strategy_updated", ""),
-            ])
+            mapping_sheet.append(
+                [
+                    record.get("round"),
+                    record.get("theme", ""),
+                    agent_id,
+                    used.get(agent_id, ""),
+                    *slots,
+                    result.get("round_points", 0),
+                    result.get("cumulative_mean", 0),
+                    result.get("cumulative_selection_rate")
+                    if selection_mode
+                    else result.get("cumulative_rank"),
+                    result.get("agent_type", ""),
+                    result.get("strategy_updated", ""),
+                ]
+            )
     mapping_widths = {"A": 10, "B": 14, "C": 14, "D": 120}
     mapping_wrap = {"D"}
     rank_columns: list[str] = []
@@ -245,7 +413,15 @@ def export_kukai_results_excel(
     cumulative_rank_col = get_column_letter(7 + max_haiku * 3)
     agent_type_col = get_column_letter(8 + max_haiku * 3)
     strategy_updated_col = get_column_letter(9 + max_haiku * 3)
-    mapping_widths.update({round_points_col: 12, mean_col: 12, cumulative_rank_col: 10, agent_type_col: 16, strategy_updated_col: 14})
+    mapping_widths.update(
+        {
+            round_points_col: 12,
+            mean_col: 12,
+            cumulative_rank_col: 10,
+            agent_type_col: 16,
+            strategy_updated_col: 14,
+        }
+    )
     _style_tabular_sheet(mapping_sheet, mapping_widths, wrap_columns=mapping_wrap, long_rows=True)
     for cell in mapping_sheet[mean_col][1:]:
         cell.number_format = "0.00"

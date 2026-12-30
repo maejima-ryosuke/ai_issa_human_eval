@@ -1,12 +1,12 @@
 from __future__ import annotations
 
+import random
 from datetime import date
 from pathlib import Path
-import random
 
-from services.strategy_config import ThemeConfig
+from issa.domain.strategy_config import ThemeConfig
 
-KIGO_PATH = Path(__file__).resolve().parent.parent / "data" / "saijiki_kigo.txt"
+KIGO_PATH = Path(__file__).resolve().parents[2] / "data" / "saijiki_kigo.txt"
 
 
 def load_kigo(path: str | Path = KIGO_PATH) -> list[tuple[str, str]]:
@@ -33,20 +33,26 @@ def current_season(today: date | None = None) -> str:
     return "冬"
 
 
-def predetermine_themes(rounds: int, config: ThemeConfig, *, today: date | None = None) -> list[str]:
+def predetermine_themes(
+    rounds: int, config: ThemeConfig, *, today: date | None = None
+) -> list[str]:
     entries = load_kigo()
     if config.scope == "current_season":
         season = current_season(today)
         entries = [entry for entry in entries if entry[0] == season]
         words = [word for _, word in entries]
         if rounds > len(words):
-            raise ValueError(f"Requested {rounds} unique themes, but only {len(words)} are available.")
+            raise ValueError(
+                f"Requested {rounds} unique themes, but only {len(words)} are available."
+            )
         return random.Random(config.seed).sample(words, rounds)
 
     if not config.season_rotation:
         words = [word for _, word in entries]
         if rounds > len(words):
-            raise ValueError(f"Requested {rounds} unique themes, but only {len(words)} are available.")
+            raise ValueError(
+                f"Requested {rounds} unique themes, but only {len(words)} are available."
+            )
         return random.Random(config.seed).sample(words, rounds)
 
     # 新年の季語は冬の抽選プールに含め、春→夏→秋→冬の循環を崩さない。
@@ -54,7 +60,14 @@ def predetermine_themes(rounds: int, config: ThemeConfig, *, today: date | None 
     rng = random.Random(config.seed)
     start = rng.randrange(len(season_order))
     rotation = season_order[start:] + season_order[:start]
-    pools = {season: [word for entry_season, word in entries if ("冬" if entry_season == "新年" else entry_season) == season] for season in season_order}
+    pools = {
+        season: [
+            word
+            for entry_season, word in entries
+            if ("冬" if entry_season == "新年" else entry_season) == season
+        ]
+        for season in season_order
+    }
     for pool in pools.values():
         rng.shuffle(pool)
     selected: list[str] = []

@@ -1,26 +1,41 @@
 from __future__ import annotations
 
-from datetime import datetime
 import json
-from pathlib import Path
 import random
+from datetime import datetime
+from pathlib import Path
 from typing import Any, Callable
 
-from llm.llm_clients import BaseLLMClient
-from llm.prompt_builders import build_haiku_prompt
-from services.agent_strategies import INITIAL_AGENT_STRATEGY
-from services.analysis import round_similarity, save_analysis
-from services.excel_export import export_kukai_results_excel
-from services.haiku_evaluation import Evaluator, LLMEvaluator
-from services.haiku_generation import generate_haiku
-from services.scoring import cumulative_mean, cumulative_ranks, cumulative_selection_rate, normalize_agent_id, points_for_rank
-from services.strategy_config import StrategyConfig
-from services.strategy_generation import build_strategy_update_prompt_for_agent, generate_agent_strategy_update, generate_rule_comprehension
-from services.themes import load_kigo, predetermine_themes
+from issa.adapters.llm_clients import BaseLLMClient
+from issa.application.haiku_evaluation import Evaluator, LLMEvaluator
+from issa.application.haiku_generation import generate_haiku
+from issa.application.prompt_builders import build_haiku_prompt
+from issa.application.strategy_generation import (
+    build_strategy_update_prompt_for_agent,
+    generate_agent_strategy_update,
+    generate_rule_comprehension,
+)
+from issa.domain.agent_strategies import INITIAL_AGENT_STRATEGY
+from issa.domain.scoring import (
+    cumulative_mean,
+    cumulative_ranks,
+    cumulative_selection_rate,
+    points_for_rank,
+)
+from issa.domain.strategy_config import StrategyConfig
+from issa.legacy.analysis import round_similarity, save_analysis
+from issa.legacy.excel_export import export_kukai_results_excel
+from issa.legacy.themes import load_kigo, predetermine_themes
 
 
 class KukaiRun:
-    def __init__(self, client: BaseLLMClient, config: StrategyConfig, session_dir: str | Path, evaluator: Evaluator | None = None):
+    def __init__(
+        self,
+        client: BaseLLMClient,
+        config: StrategyConfig,
+        session_dir: str | Path,
+        evaluator: Evaluator | None = None,
+    ):
         config.validate(len(load_kigo()))
         self.client = client
         self.config = config
@@ -49,62 +64,88 @@ class KukaiRun:
             for entry in record.get("agent_strategies", [])
             if entry.get("agent_id") in frozen
         ]
-        self._write_json("run.json", {
-            "version": "2.2", "config_snapshot": self.config.snapshot(),
-            "evaluation_mode": self.config.scoring.mode,
-            "theme_seed": self.config.theme.seed, "predetermined_themes": self.themes,
-            "agent_types": {
-                "frozen": list(self.config.agent_types.frozen),
-                "updating": [aid for aid in self.agent_ids if aid not in frozen],
+        self._write_json(
+            "run.json",
+            {
+                "version": "2.2",
+                "config_snapshot": self.config.snapshot(),
+                "evaluation_mode": self.config.scoring.mode,
+                "theme_seed": self.config.theme.seed,
+                "predetermined_themes": self.themes,
+                "agent_types": {
+                    "frozen": list(self.config.agent_types.frozen),
+                    "updating": [aid for aid in self.agent_ids if aid not in frozen],
+                },
+                "seed_strategy": INITIAL_AGENT_STRATEGY,
+                "frozen_strategy_verification": {
+                    "checked_values": len(frozen_strategies),
+                    "all_equal_to_seed": all(
+                        value == INITIAL_AGENT_STRATEGY for value in frozen_strategies
+                    ),
+                },
+                "evaluator_prompts": self.evaluator_prompts,
+                "rule_comprehension": self.rule_comprehension,
+                "completed_rounds": len(self.records),
+                "strategy_visibility_note": "戦略公開は学習を回すための、現実の句会からの意図的な逸脱である。",
             },
-            "seed_strategy": INITIAL_AGENT_STRATEGY,
-            "frozen_strategy_verification": {
-                "checked_values": len(frozen_strategies),
-                "all_equal_to_seed": all(value == INITIAL_AGENT_STRATEGY for value in frozen_strategies),
-            },
-            "evaluator_prompts": self.evaluator_prompts,
-            "rule_comprehension": self.rule_comprehension,
-            "completed_rounds": len(self.records),
-            "strategy_visibility_note": "戦略公開は学習を回すための、現実の句会からの意図的な逸脱である。",
-        })
+        )
 
     def check_rule_comprehension(self) -> dict[str, str]:
         if not self.rule_comprehension:
             for aid in self.agent_ids:
-                self.rule_comprehension[aid] = generate_rule_comprehension(self.client, self.config, aid)
+                self.rule_comprehension[aid] = generate_rule_comprehension(
+                    self.client, self.config, aid
+                )
             self._write_manifest()
         return dict(self.rule_comprehension)
 
-    def _shuffle_candidates(self, candidates: list[dict[str, Any]], round_number: int) -> list[dict[str, Any]]:
+    def _shuffle_candidates(
+        self, candidates: list[dict[str, Any]], round_number: int
+    ) -> list[dict[str, Any]]:
         presented = list(candidates)
         if self.config.evaluator.shuffle_presentation:
-            random.Random(f"{self.config.theme.seed}:{round_number}:presentation").shuffle(presented)
+            random.Random(f"{self.config.theme.seed}:{round_number}:presentation").shuffle(
+                presented
+            )
         for no, candidate in enumerate(presented, start=1):
             candidate["presentation_no"] = no
         return presented
 
     def _write_prompt_comparison(self, record: dict[str, Any]) -> None:
         frozen_id = self.config.agent_types.frozen[0]
-        updating_id = next(aid for aid in self.agent_ids if aid not in self.config.agent_types.frozen)
+        updating_id = next(
+            aid for aid in self.agent_ids if aid not in self.config.agent_types.frozen
+        )
         prompts = {item["agent_id"]: item["prompt"] for item in record["haiku_prompt_snapshots"]}
         same_strategy_prompt = build_haiku_prompt(
             self.strategies[frozen_id], self.config.haiku_per_agent, updating_id, record["theme"]
         )
-        self._write_json("haiku_prompt_comparison.json", {
-            "round": record["round"],
-            "theme": record["theme"],
-            "updating": {
-                "agent_id": updating_id,
-                "strategy_text": next(item["strategy_text"] for item in record["agent_strategies"] if item["agent_id"] == updating_id),
-                "prompt": prompts[updating_id],
+        self._write_json(
+            "haiku_prompt_comparison.json",
+            {
+                "round": record["round"],
+                "theme": record["theme"],
+                "updating": {
+                    "agent_id": updating_id,
+                    "strategy_text": next(
+                        item["strategy_text"]
+                        for item in record["agent_strategies"]
+                        if item["agent_id"] == updating_id
+                    ),
+                    "prompt": prompts[updating_id],
+                },
+                "frozen": {
+                    "agent_id": frozen_id,
+                    "strategy_text": next(
+                        item["strategy_text"]
+                        for item in record["agent_strategies"]
+                        if item["agent_id"] == frozen_id
+                    ),
+                    "prompt": prompts[frozen_id],
+                },
+                "same_template_when_strategy_is_equal": same_strategy_prompt == prompts[frozen_id],
             },
-            "frozen": {
-                "agent_id": frozen_id,
-                "strategy_text": next(item["strategy_text"] for item in record["agent_strategies"] if item["agent_id"] == frozen_id),
-                "prompt": prompts[frozen_id],
-            },
-            "same_template_when_strategy_is_equal": same_strategy_prompt == prompts[frozen_id],
-        })
+        )
 
     def run_round(self, progress: Callable[[str], None] | None = None) -> dict[str, Any]:
         if len(self.records) >= self.config.rounds:
@@ -119,19 +160,39 @@ class KukaiRun:
             if progress:
                 progress(f"Round {round_number}: {aid} generating")
             operation = f"generate_haiku_{aid}"
-            prompt = build_haiku_prompt(self.strategies[aid], self.config.haiku_per_agent, aid, theme)
+            prompt = build_haiku_prompt(
+                self.strategies[aid], self.config.haiku_per_agent, aid, theme
+            )
             agent_type = "frozen" if aid in self.config.agent_types.frozen else "updating"
             haiku_prompts.append({"agent_id": aid, "agent_type": agent_type, "prompt": prompt})
-            output = generate_haiku(self.client, self.strategies[aid], self.config.haiku_per_agent, aid, operation, theme)
+            output = generate_haiku(
+                self.client,
+                self.strategies[aid],
+                self.config.haiku_per_agent,
+                aid,
+                operation,
+                theme,
+            )
             for index, haiku in enumerate(output, start=1):
-                candidates.append({
-                    "candidate_id": f"r{round_number:03d}_{aid}_h{index:02d}", "round": round_number,
-                    "agent_id": aid, "strategy_text": self.strategies[aid], "haiku_index": index,
-                    "agent_type": agent_type, "strategy_updated": agent_type == "updating",
-                    "haiku": haiku, "presentation_no": None, "rank": None, "haiku_points": 0,
-                })
+                candidates.append(
+                    {
+                        "candidate_id": f"r{round_number:03d}_{aid}_h{index:02d}",
+                        "round": round_number,
+                        "agent_id": aid,
+                        "strategy_text": self.strategies[aid],
+                        "haiku_index": index,
+                        "agent_type": agent_type,
+                        "strategy_updated": agent_type == "updating",
+                        "haiku": haiku,
+                        "presentation_no": None,
+                        "rank": None,
+                        "haiku_points": 0,
+                    }
+                )
         presented = self._shuffle_candidates(candidates, round_number)
-        evaluation = self.evaluator.evaluate(theme, [item["haiku"] for item in presented], self.config.scoring)
+        evaluation = self.evaluator.evaluate(
+            theme, [item["haiku"] for item in presented], self.config.scoring
+        )
         selection_mode = self.config.scoring.mode == "selection"
         evaluator_prompt = getattr(self.evaluator, "last_prompt", "")
         self.evaluator_prompts.append(evaluator_prompt)
@@ -143,11 +204,15 @@ class KukaiRun:
                 candidate["haiku_points"] = int(item["selected"])
             else:
                 candidate["rank"] = item["rank"]
-                candidate["haiku_points"] = points_for_rank(item["rank"], self.config.scoring.points)
+                candidate["haiku_points"] = points_for_rank(
+                    item["rank"], self.config.scoring.points
+                )
 
         prior_and_draft = [*self.records]
         record: dict[str, Any] = {
-            "round": round_number, "timestamp": datetime.now().isoformat(timespec="seconds"), "theme": theme,
+            "round": round_number,
+            "timestamp": datetime.now().isoformat(timespec="seconds"),
+            "theme": theme,
             "agent_strategies": [
                 {
                     "agent_id": aid,
@@ -159,7 +224,12 @@ class KukaiRun:
             ],
             "candidates": candidates,
             "presentation_mapping": [
-                {"presentation_no": c["presentation_no"], "agent_id": c["agent_id"], "candidate_id": c["candidate_id"], "haiku": c["haiku"]}
+                {
+                    "presentation_no": c["presentation_no"],
+                    "agent_id": c["agent_id"],
+                    "candidate_id": c["candidate_id"],
+                    "haiku": c["haiku"],
+                }
                 for c in sorted(presented, key=lambda item: item["presentation_no"])
             ],
             "evaluation_mode": self.config.scoring.mode,
@@ -168,7 +238,11 @@ class KukaiRun:
         }
         record["selections" if selection_mode else "ranking"] = evaluation
         prior_and_draft.append(record)
-        ranks = cumulative_ranks(prior_and_draft, self.agent_ids, self.config.scoring) if not selection_mode else {}
+        ranks = (
+            cumulative_ranks(prior_and_draft, self.agent_ids, self.config.scoring)
+            if not selection_mode
+            else {}
+        )
         agent_results = []
         for aid in self.agent_ids:
             own = [c for c in candidates if c["agent_id"] == aid]
@@ -176,17 +250,32 @@ class KukaiRun:
             avg = cumulative_mean(prior_and_draft, aid, self.config.scoring.points)
             agent_type = "frozen" if aid in self.config.agent_types.frozen else "updating"
             result = {
-                "agent_id": aid, "agent_type": agent_type,
+                "agent_id": aid,
+                "agent_type": agent_type,
                 "strategy_updated": agent_type == "updating",
-                "round_points": round_points, "cumulative_mean": avg,
+                "round_points": round_points,
+                "cumulative_mean": avg,
             }
             if selection_mode:
-                result.update({"selected_count": round_points, "cumulative_selection_rate": cumulative_selection_rate(prior_and_draft, aid)})
+                result.update(
+                    {
+                        "selected_count": round_points,
+                        "cumulative_selection_rate": cumulative_selection_rate(
+                            prior_and_draft, aid
+                        ),
+                    }
+                )
             else:
                 result["cumulative_rank"] = ranks[aid]
             agent_results.append(result)
             for candidate in own:
-                candidate.update({key: value for key, value in result.items() if key not in {"agent_id", "agent_type", "strategy_updated"}})
+                candidate.update(
+                    {
+                        key: value
+                        for key, value in result.items()
+                        if key not in {"agent_id", "agent_type", "strategy_updated"}
+                    }
+                )
         record["agent_results"] = agent_results
         record["similarity"] = round_similarity(candidates)
 
@@ -198,11 +287,22 @@ class KukaiRun:
                 continue
             if progress:
                 progress(f"Round {round_number}: {aid} updating strategy")
-            prompt = build_strategy_update_prompt_for_agent(prior_and_draft, aid, self.config.scoring.ranked_positions, self.config, self.config.agents)
+            prompt = build_strategy_update_prompt_for_agent(
+                prior_and_draft,
+                aid,
+                self.config.scoring.ranked_positions,
+                self.config,
+                self.config.agents,
+            )
             strategy_prompts.append({"agent_id": aid, "prompt": prompt})
             next_strategies[aid] = generate_agent_strategy_update(
-                self.client, prior_and_draft, aid, self.config.scoring.ranked_positions,
-                f"generate_strategy_{aid}", self.config, self.config.agents,
+                self.client,
+                prior_and_draft,
+                aid,
+                self.config.scoring.ranked_positions,
+                f"generate_strategy_{aid}",
+                self.config,
+                self.config.agents,
             )
         record["strategy_prompt_snapshots"] = strategy_prompts
         record["next_agent_strategies"] = [
